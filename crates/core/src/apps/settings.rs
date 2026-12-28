@@ -19,7 +19,10 @@ use super::{
     config::{AppDocument, id_of, invalid, is_valid_id, lookup, parse_document},
     secret,
 };
-use crate::java::listening_ports;
+use crate::{
+    git::{GitConfig, GitInfo},
+    java::listening_ports,
+};
 
 pub use super::config::AppConfig;
 
@@ -70,7 +73,12 @@ pub struct DeleteResult {
     pub deleted: bool,
 }
 
-type RegisteredProcesses = BTreeMap<String, Option<u32>>;
+pub(super) struct RunningInfo {
+    pub pid: Option<u32>,
+    pub git: Option<GitInfo>,
+}
+
+type RegisteredProcesses = BTreeMap<String, RunningInfo>;
 
 pub(super) fn read(file: &Path, id: Option<&str>) -> Result<SettingsView, AppError> {
     let (document, revision) = read_document(file)?;
@@ -144,6 +152,7 @@ pub(super) fn save(
         (None, BTreeMap::new())
     };
 
+    config.git = config.git.and_then(GitConfig::normalized);
     config.secret_env = protected_env
         .keys()
         .map(|name| (name.clone(), String::new()))
@@ -285,7 +294,7 @@ fn port_warnings(
     }
 
     let mut warnings = Vec::new();
-    let own_pid = processes.get(&config.id).copied().flatten();
+    let own_pid = processes.get(&config.id).and_then(|info| info.pid);
     let listeners = match listening_ports() {
         Ok(listeners) => listeners,
         Err(_) => {
@@ -318,7 +327,15 @@ fn port_warnings(
             .collect::<Vec<_>>();
         pids.sort_unstable();
         for pid in pids {
-            warnings.push(format!("TCPポート {port} はPID {pid} が使用中です。"));
+            let owner = processes
+                .iter()
+                .find(|(_, info)| info.pid == Some(pid))
+                .map(|(id, info)| match &info.git {
+                    Some(git) => format!("アプリ「{id}」（{} / PID {pid}）", git.label()),
+                    None => format!("アプリ「{id}」（PID {pid}）"),
+                })
+                .unwrap_or_else(|| format!("PID {pid}"));
+            warnings.push(format!("TCPポート {port} は{owner}が使用中です。"));
         }
     }
     Ok(warnings)

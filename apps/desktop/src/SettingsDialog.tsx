@@ -1,13 +1,15 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
-  type AppOverview, type AppSettings, type BackendError, type SettingsPath, type SettingsView,
-  appSettings, deleteAppSettings, pickAppPath, saveAppSettings, toBackendError,
+  type AppOverview, type AppSettings, type BackendError, type GitConfig, type GitInfo, type SettingsPath, type SettingsView,
+  appSettings, deleteAppSettings, gitLabel, inspectGit, pickAppPath, saveAppSettings, toBackendError,
 } from "./backend";
 
 type EnvRow = { key: number; name: string; value: string; protected: boolean; originalName?: string };
 
 export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | null; onClose: () => void; onSaved: () => void }) {
-  const id = app?.id ?? null;
+  const [duplicating, setDuplicating] = useState(false);
+  const id = duplicating ? null : (app?.id ?? null);
+  const sourceId = app?.id ?? null;
   const dialog = useRef<HTMLDialogElement>(null);
   const nextKey = useRef(0);
   const [reload, setReload] = useState(0);
@@ -16,6 +18,9 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
   const [mode, setMode] = useState<"jar" | "class">("jar");
   const [ports, setPorts] = useState("");
   const [env, setEnv] = useState<EnvRow[]>([]);
+  const [git, setGit] = useState<GitConfig>({ repository: null, worktreePath: null, branch: null });
+  const [worktrees, setWorktrees] = useState<GitInfo[]>([]);
+  const [gitNotice, setGitNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -24,13 +29,18 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
   useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
     let active = true;
-    void appSettings(id).then((snapshot) => {
+    void appSettings(sourceId).then((snapshot) => {
       if (!active) return;
       const data = snapshot.config;
       setView(snapshot);
       setForm(data);
       setPorts(data?.ports?.join(", ") ?? "");
       setMode(data?.mainClass ? "class" : "jar");
+      setGit({
+        repository: data?.git?.repository ?? null,
+        worktreePath: data?.git?.worktreePath ?? null,
+        branch: data?.git?.branch ?? null,
+      });
       const rows: EnvRow[] = [];
       for (const [name, value] of Object.entries(data?.env ?? {})) {
         rows.push({ key: rows.length, name, value, protected: false });
@@ -40,24 +50,82 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
       }
       nextKey.current = rows.length;
       setEnv(rows);
+      if (data?.workingDirectory) {
+        void inspectGit(data.workingDirectory).then((result) => {
+          if (active) setWorktrees(result?.worktrees ?? []);
+        }).catch(() => {});
+      }
     }).catch((error) => { if (active) setError(toBackendError(error)); });
     return () => { active = false; };
-  }, [id, reload]);
+  }, [sourceId, reload]);
 
   const touch = () => {
     setWarnings([]);
     setError(null);
     setDeleting(false);
+    setGitNotice(null);
   };
   const change = (fields: Partial<AppSettings>) => {
     touch();
     setForm((current) => current && { ...current, ...fields });
   };
+  const detectGitFor = async (path: string, applyDetected: boolean) => {
+    if (!path.trim()) {
+      setWorktrees([]);
+      return;
+    }
+    try {
+      const result = await inspectGit(path);
+      setWorktrees(result?.worktrees ?? []);
+      if (applyDetected) {
+        if (result?.current) {
+          setGit({
+            repository: result.current.repository,
+            worktreePath: result.current.worktreePath,
+            branch: result.current.branch ?? null,
+          });
+          setGitNotice(`Gitワークツリーを検出しました: ${gitLabel(result.current)}`);
+        } else {
+          setGit({ repository: null, worktreePath: null, branch: null });
+          setGitNotice("Gitリポジトリは見つかりませんでした（Gitなしでも保存できます）。");
+        }
+      }
+    } catch {
+      if (applyDetected) setGitNotice("Git情報を取得できませんでした。");
+    }
+  };
+  const applyWorktree = (wt: GitInfo) => {
+    touch();
+    setForm((current) => current && { ...current, workingDirectory: wt.worktreePath });
+    setGit({
+      repository: wt.repository,
+      worktreePath: wt.worktreePath,
+      branch: wt.branch ?? null,
+    });
+  };
+  const startDuplicate = () => {
+    if (!form) return;
+    touch();
+    setDuplicating(true);
+    setForm({ ...form, id: `${form.id}-wt`.slice(0, 64) });
+    setEnv((rows) => rows.map((row) => ({ ...row, originalName: undefined })));
+  };
   const choose = async (field: SettingsPath) => {
     setBusy(true);
     try {
       const path = await pickAppPath(field);
-      if (path !== null) change({ [field]: path });
+      if (path !== null) {
+        if (field === "worktreePath") {
+          touch();
+          setGit((current) => ({ ...current, worktreePath: path }));
+          await detectGitFor(path, true);
+        } else {
+          change({ [field]: path });
+          if (field === "workingDirectory") {
+            await detectGitFor(path, true);
+          }
+        }
+      }
     } catch (error) {
       setError(toBackendError(error));
     } finally {
@@ -85,6 +153,12 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
       return;
     }
     setBusy(true);
+    const trimmedGit = {
+      repository: git.repository?.trim() || null,
+      worktreePath: git.worktreePath?.trim() || null,
+      branch: git.branch?.trim() || null,
+    };
+    const hasGit = trimmedGit.repository || trimmedGit.worktreePath || trimmedGit.branch;
     try {
       const result = await saveAppSettings({
         revision: view.revision,
@@ -97,6 +171,7 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
           mainClass: mode === "class" ? form.mainClass : null,
           classpath: mode === "class" ? form.classpath : [],
           ports: portNumbers,
+          git: hasGit ? trimmedGit : null,
           env: Object.fromEntries(env.filter((row) => !row.protected).map((row) => [row.name, row.value])),
         },
         protectedEnv: Object.fromEntries(env.filter((row) => row.protected).map((row) => [
@@ -129,7 +204,9 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
   return (
     <dialog className="settings-dialog" ref={dialog} aria-labelledby="settings-title" onClose={onClose} onCancel={(event) => { if (busy) event.preventDefault(); }}>
       <header>
-        <h2 id="settings-title">{app ? `${app.name}の設定` : "アプリを追加"}</h2>
+        <h2 id="settings-title">
+          {duplicating ? "別ワークツリー用に複製" : app ? `${app.name}の設定` : "アプリを追加"}
+        </h2>
         <button type="button" disabled={busy} onClick={onClose}>閉じる</button>
       </header>
       {error && <p role="alert" className="warning">{error.message}</p>}
@@ -163,6 +240,51 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
                 <StringRows title="クラスパス" values={form.classpath} required change={(classpath) => change({ classpath })} />
               </>
             )}
+            <details>
+              <summary>Gitワークツリー（任意）</summary>
+              <div className="settings-fields">
+                <div className="settings-git-actions">
+                  <button type="button" onClick={() => void detectGitFor(form.workingDirectory, true)}>
+                    作業フォルダからGitを検出
+                  </button>
+                  {gitNotice && <small>{gitNotice}</small>}
+                </div>
+                {worktrees.length > 0 && (
+                  <div className="worktree-picker">
+                    <small>同じリポジトリのワークツリー:</small>
+                    <div className="filters">
+                      {worktrees.map((wt) => (
+                        <button
+                          key={wt.worktreePath}
+                          type="button"
+                          title={wt.worktreePath}
+                          onClick={() => applyWorktree(wt)}
+                        >
+                          {gitLabel(wt)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div className="settings-grid">
+                  <label>リポジトリ名
+                    <input value={git.repository ?? ""} placeholder="自動検出"
+                      onChange={(e) => { touch(); setGit((current) => ({ ...current, repository: e.target.value })); }} />
+                  </label>
+                  <label>ブランチ名
+                    <input value={git.branch ?? ""} placeholder="自動検出"
+                      onChange={(e) => { touch(); setGit((current) => ({ ...current, branch: e.target.value })); }} />
+                  </label>
+                </div>
+                <PathField
+                  label="ワークツリーパス"
+                  value={git.worktreePath ?? ""}
+                  placeholder="省略時は作業フォルダから自動検出"
+                  onChange={(worktreePath) => { touch(); setGit((current) => ({ ...current, worktreePath })); }}
+                  browse={() => void choose("worktreePath")}
+                />
+              </div>
+            </details>
             <details>
               <summary>引数・環境変数・ポート</summary>
               <div className="settings-fields">
@@ -206,7 +328,12 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
         </div>}
         {!deleting && view && (
           <div className="settings-footer">
-            {app && <button type="button" disabled={busy} className="danger" onClick={() => setDeleting(true)}>登録を削除…</button>}
+            {app && !duplicating && (
+              <>
+                <button type="button" disabled={busy} onClick={startDuplicate}>別ワークツリー用に複製</button>
+                <button type="button" disabled={busy} className="danger" onClick={() => setDeleting(true)}>登録を削除…</button>
+              </>
+            )}
             {form && <button type="submit" disabled={busy || error?.code === "settings_changed"}>
               {busy ? "処理中…" : warnings.length > 0 ? "警告を確認して保存" : "保存"}
             </button>}

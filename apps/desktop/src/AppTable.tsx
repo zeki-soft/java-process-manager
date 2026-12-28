@@ -1,5 +1,5 @@
 import { type ReactNode, useState } from "react";
-import { type AppOverview, type BackendError, restartApp, startApp, stopApp, toBackendError } from "./backend";
+import { type AppOverview, type BackendError, gitLabel, restartApp, startApp, stopApp, toBackendError } from "./backend";
 import { formatExitCode, formatPorts, formatTime } from "./format";
 
 const FILTERS = [
@@ -22,18 +22,28 @@ type Props = {
   showSettings: (app: AppOverview) => void;
 };
 
+type FailureState = {
+  error: BackendError;
+  action: "start" | "restart" | "stop";
+};
+
 export function AppTable({ apps, appsFile, trayErrors, disabled, refresh, showLogs, showSettings }: Props) {
   const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>("all");
   const [pending, setPending] = useState<Record<string, string | undefined>>({});
-  const [failures, setFailures] = useState<Record<string, BackendError | undefined>>({});
+  const [failures, setFailures] = useState<Record<string, FailureState | undefined>>({});
 
-  const run = async (id: string, label: string, operation: () => Promise<unknown>) => {
+  const run = async (
+    id: string,
+    label: string,
+    action: "start" | "restart" | "stop",
+    operation: () => Promise<unknown>,
+  ) => {
     setPending((all) => ({ ...all, [id]: label }));
     setFailures((all) => ({ ...all, [id]: undefined }));
     try {
       await operation();
     } catch (error) {
-      setFailures((all) => ({ ...all, [id]: toBackendError(error) }));
+      setFailures((all) => ({ ...all, [id]: { error: toBackendError(error), action } }));
     }
     // 新しい状態を読み終えるまで、古い状態のボタンを押せないようにする。
     await refresh();
@@ -76,18 +86,27 @@ export function AppTable({ apps, appsFile, trayErrors, disabled, refresh, showLo
               <th aria-label="操作" />
             </tr>
           </thead>
-          {shown.map((app) => (
-            <AppRow
-              key={app.id}
-              app={app}
-              pending={pending[app.id]}
-              failure={pending[app.id] ? undefined : (trayErrors?.[app.id] ?? failures[app.id])}
-              disabled={disabled}
-              showLogs={() => showLogs(app)}
-              showSettings={() => showSettings(app)}
-              run={(label, operation) => void run(app.id, label, operation)}
-            />
-          ))}
+          {shown.map((app) => {
+            const localFailure = failures[app.id];
+            const trayError = trayErrors?.[app.id];
+            const failure = pending[app.id]
+              ? undefined
+              : trayError
+                ? { error: trayError, action: app.state === "running" ? "restart" as const : "start" as const }
+                : localFailure;
+            return (
+              <AppRow
+                key={app.id}
+                app={app}
+                pending={pending[app.id]}
+                failure={failure}
+                disabled={disabled}
+                showLogs={() => showLogs(app)}
+                showSettings={() => showSettings(app)}
+                run={(label, action, operation) => void run(app.id, label, action, operation)}
+              />
+            );
+          })}
         </table>
         {shown.length === 0 && <p className="empty">この状態のアプリはありません</p>}
       </div>
@@ -98,33 +117,63 @@ export function AppTable({ apps, appsFile, trayErrors, disabled, refresh, showLo
 type RowProps = {
   app: AppOverview;
   pending: string | undefined;
-  failure: BackendError | undefined;
+  failure: FailureState | undefined;
   disabled: boolean;
   showLogs: () => void;
   showSettings: () => void;
-  run: (label: string, operation: () => Promise<unknown>) => void;
+  run: (label: string, action: "start" | "restart" | "stop", operation: () => Promise<unknown>) => void;
 };
 
 function AppRow({ app, pending, failure, disabled, showLogs, showSettings, run }: RowProps) {
   const running = app.state === "running";
   const locked = disabled || pending !== undefined;
-  const isStopFailure = failure !== undefined && STOP_FAILURES.includes(failure.code);
-  const visibleFailure = failure && (!isStopFailure || running) ? failure : undefined;
+  const error = failure?.error;
+  const isStopFailure = error !== undefined && STOP_FAILURES.includes(error.code);
+  const visibleError = error && (!isStopFailure || running) ? error : undefined;
+  const isPortConflict = visibleError?.code === "port_conflict";
+  const conflictAction = failure?.action === "restart" || running ? "restart" : "start";
 
   const details: ReactNode[] = [];
+  if (app.orphanedWorktree) {
+    details.push(
+      <p key="orphan" className="warning" role="alert">
+        削除済みワークツリーの残存プロセスです。必要に応じて停止してください。
+      </p>,
+    );
+  }
   if (app.configError) details.push(<p key="config">{app.configError}</p>);
-  if (visibleFailure) {
+  if (app.portWarnings && app.portWarnings.length > 0 && !isPortConflict) {
+    details.push(
+      <ul key="ports" className="warning">
+        {app.portWarnings.map((warning, index) => <li key={index}>{warning}</li>)}
+      </ul>,
+    );
+  }
+  if (visibleError) {
     details.push(
       <div key="failure" role="alert">
-        <pre>{visibleFailure.message}</pre>
+        <pre>{visibleError.message}</pre>
         {isStopFailure && (
           <button
             type="button"
             className="danger"
             disabled={locked}
-            onClick={() => run("強制終了中…", () => stopApp(app.id, true))}
+            onClick={() => run("強制終了中…", "stop", () => stopApp(app.id, true))}
           >
             強制終了
+          </button>
+        )}
+        {isPortConflict && (
+          <button
+            type="button"
+            disabled={locked}
+            onClick={() =>
+              conflictAction === "restart"
+                ? run("再起動中…", "restart", () => restartApp(app.id, true))
+                : run("起動中…", "start", () => startApp(app.id, true))
+            }
+          >
+            {conflictAction === "restart" ? "警告を無視して再起動" : "警告を無視して起動"}
           </button>
         )}
       </div>,
@@ -135,7 +184,18 @@ function AppRow({ app, pending, failure, disabled, showLogs, showSettings, run }
     <tbody>
       <tr>
         <td>
-          <span>{app.name}</span>
+          <div className="app-title">
+            <span>{app.name}</span>
+            {app.git && (
+              <span
+                className={`git-badge${app.git.missing || app.orphanedWorktree ? " missing" : ""}`}
+                title={app.git.worktreePath}
+              >
+                {gitLabel(app.git)}
+              </span>
+            )}
+            {app.orphanedWorktree && <span className="git-badge missing">削除済みワークツリー</span>}
+          </div>
           <small>{app.workingDirectory}</small>
           {app.registered === false && <small>登録情報なし</small>}
         </td>
@@ -143,7 +203,11 @@ function AppRow({ app, pending, failure, disabled, showLogs, showSettings, run }
           <State app={app} pending={pending} />
         </td>
         <td className="number">{app.pid ?? "-"}</td>
-        <td className="number">{formatPorts(app.ports)}</td>
+        <td className="number">
+          {running ? formatPorts(app.ports) : app.configuredPorts && app.configuredPorts.length > 0 ? (
+            <small>予定 {app.configuredPorts.join(", ")}</small>
+          ) : formatPorts(app.ports)}
+        </td>
         <td className="number">{running ? formatTime(app.startedAt) : "-"}</td>
         <td className="actions">
           <button type="button" onClick={showLogs}>ログ</button>
@@ -153,14 +217,14 @@ function AppRow({ app, pending, failure, disabled, showLogs, showSettings, run }
               <button
                 type="button"
                 disabled={locked || app.configError !== null || app.registered === false}
-                onClick={() => run("再起動中…", () => restartApp(app.id))}
+                onClick={() => run("再起動中…", "restart", () => restartApp(app.id))}
               >
                 再起動
               </button>
               <button
                 type="button"
                 disabled={locked}
-                onClick={() => run("停止中…", () => stopApp(app.id, false))}
+                onClick={() => run("停止中…", "stop", () => stopApp(app.id, false))}
               >
                 停止
               </button>
@@ -169,7 +233,7 @@ function AppRow({ app, pending, failure, disabled, showLogs, showSettings, run }
             <button
               type="button"
               disabled={locked || app.configError !== null}
-              onClick={() => run("起動中…", () => startApp(app.id))}
+              onClick={() => run("起動中…", "start", () => startApp(app.id))}
             >
               起動
             </button>

@@ -17,6 +17,7 @@ use crate::{
         AppStatus, Overview, StoppedProcess,
         settings::{DeleteResult, SaveResult, SaveSettings, SettingsView},
     },
+    git::GitInspection,
     java::ProcessList,
     logs::LogTail,
     pipe::default_pipe_name,
@@ -103,8 +104,16 @@ impl Client {
         self.request(Method::Overview).await
     }
 
-    pub async fn start(&self, id: &str) -> Result<AppStatus, ClientError> {
-        self.request(Method::Start { id: id.to_owned() }).await
+    pub async fn start(
+        &self,
+        id: &str,
+        allow_port_conflict: bool,
+    ) -> Result<AppStatus, ClientError> {
+        self.request(Method::Start {
+            id: id.to_owned(),
+            allow_port_conflict,
+        })
+        .await
     }
 
     pub async fn stop(&self, id: &str, force: bool) -> Result<AppStatus, ClientError> {
@@ -112,12 +121,24 @@ impl Client {
         self.request(Method::Stop { id, force }).await
     }
 
-    pub async fn restart(&self, id: &str) -> Result<AppStatus, ClientError> {
-        self.request(Method::Restart { id: id.to_owned() }).await
+    pub async fn restart(
+        &self,
+        id: &str,
+        allow_port_conflict: bool,
+    ) -> Result<AppStatus, ClientError> {
+        self.request(Method::Restart {
+            id: id.to_owned(),
+            allow_port_conflict,
+        })
+        .await
     }
 
     pub async fn status(&self, id: &str) -> Result<AppStatus, ClientError> {
         self.request(Method::Status { id: id.to_owned() }).await
+    }
+
+    pub async fn inspect_git(&self, path: String) -> Result<GitInspection, ClientError> {
+        self.request(Method::InspectGit { path }).await
     }
 
     pub async fn app_settings(&self, id: Option<String>) -> Result<SettingsView, ClientError> {

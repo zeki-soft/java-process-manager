@@ -148,11 +148,18 @@ async fn respond(manager: &Manager, line: &[u8]) -> (Vec<u8>, bool) {
             Ok(overview) => success(overview),
             Err(e) => failure("list_failed", format!("プロセスを調べられません: {e}")),
         },
-        Method::Start { id } => reply(manager.start(&id).await),
+        Method::Start {
+            id,
+            allow_port_conflict,
+        } => reply(manager.start(&id, allow_port_conflict).await),
         Method::Stop { id, force } => reply(manager.stop(&id, force).await),
-        Method::Restart { id } => reply(manager.restart(&id).await),
+        Method::Restart {
+            id,
+            allow_port_conflict,
+        } => reply(manager.restart(&id, allow_port_conflict).await),
         Method::Status { id } => reply(manager.status(&id)),
         Method::Logs { id, lines } => reply(manager.logs(&id, lines).await),
+        Method::InspectGit { path } => reply(Ok(manager.inspect_git(path).await)),
         Method::AppSettings { id } => reply(manager.app_settings(id).await),
         Method::SaveAppSettings { draft } => reply(manager.save_app_settings(*draft).await),
         Method::DeleteAppSettings { id, revision } => {

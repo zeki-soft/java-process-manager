@@ -63,6 +63,16 @@
           "minimum": 1,
           "maximum": 365,
           "default": 7
+        },
+        "git": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "description": "関連付けるGitリポジトリ・ワークツリー・ブランチ情報。省略時は作業フォルダから自動検出します。",
+          "properties": {
+            "repository": { "type": ["string", "null"], "minLength": 1 },
+            "worktreePath": { "type": ["string", "null"], "minLength": 1 },
+            "branch": { "type": ["string", "null"], "minLength": 1 }
+          }
         }
       },
       "oneOf": [

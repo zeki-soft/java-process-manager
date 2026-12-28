@@ -252,6 +252,52 @@ button:disabled {
   padding-inline-start: 1.75rem;
 }
 
+.settings-git-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.worktree-picker {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.app-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.git-badge {
+  display: inline-block;
+  padding: 0.05rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  background: var(--hover);
+  color: var(--text);
+  font-size: 0.8em;
+  line-height: 1.4;
+}
+
+.git-badge.missing {
+  border-color: var(--bad);
+  background: var(--warning);
+  color: var(--bad);
+}
+
+.details .warning {
+  margin-bottom: 0.375rem;
+  border-radius: 6px;
+}
+
+.details ul.warning {
+  margin: 0 0 0.375rem;
+  padding-inline-start: 1.75rem;
+}
+
 .empty code {
   display: block;
   margin-top: 0.5rem;

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{AppError, secret};
-use crate::{paths::HOME_ENV, pipe::PIPE_ENV};
+use crate::{git::GitConfig, paths::HOME_ENV, pipe::PIPE_ENV};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -36,6 +36,8 @@ pub struct AppConfig {
     pub(super) secret_env: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) ports: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) git: Option<GitConfig>,
 }
 
 impl AppConfig {
@@ -80,6 +82,17 @@ impl AppConfig {
             return Err(invalid(format!(
                 "workingDirectoryは、既にあるフォルダの絶対パスにしてください: {}",
                 directory.display()
+            )));
+        }
+        if let Some(worktree) = self
+            .git
+            .as_ref()
+            .and_then(|git| git.worktree_path.as_deref())
+            && (!worktree.is_absolute() || !worktree.is_dir())
+        {
+            return Err(invalid(format!(
+                "git.worktreePathは、既にあるフォルダの絶対パスにしてください: {}",
+                worktree.display()
             )));
         }
         let java = match &self.jdk {
@@ -147,6 +160,8 @@ pub struct Summary {
     pub id: String,
     pub name: Option<String>,
     pub working_directory: Option<String>,
+    pub ports: Vec<u16>,
+    pub git: Option<GitConfig>,
     /// この登録では起動できない理由。
     pub error: Option<String>,
 }
@@ -166,13 +181,32 @@ pub fn summaries(file: &Path) -> Result<(Vec<Summary>, Option<String>), AppError
             continue;
         }
         let text = |key: &str| entry[key].as_str().map(str::to_owned);
-        let error = lookup(file, &entries, id)
-            .and_then(|config| config.prepare_command().map(|_| ()))
-            .err();
+        let parsed = lookup(file, &entries, id);
+        let (ports, git, error) = match parsed {
+            Ok(config) => {
+                let error = config.prepare_command().err().map(|e| e.message);
+                (config.ports, config.git, error)
+            }
+            Err(e) => {
+                let ports = entry["ports"]
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|value| value.as_u64().and_then(|n| u16::try_from(n).ok()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let git = serde_json::from_value::<GitConfig>(entry["git"].clone()).ok();
+                (ports, git, Some(e.message))
+            }
+        };
         result.push(Summary {
             name: text("name"),
             working_directory: text("workingDirectory"),
-            error: error.map(|e| e.message),
+            ports,
+            git,
+            error,
             id: id.to_owned(),
         });
     }

@@ -9,9 +9,10 @@ mod state;
 pub use config::is_valid_id;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     env, io,
     os::windows::{io::OwnedHandle, process::CommandExt},
+    path::Path,
     process::{Command, Stdio},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -22,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::{
+    git::{self, GitInfo, GitInspection},
     java::{self, JavaProcess, ProcessList},
     logs,
     paths::Paths,
@@ -89,6 +91,13 @@ pub struct AppStatus {
     pub stop_reason: Option<StopReason>,
     pub stdout_log: String,
     pub stderr_log: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitInfo>,
+    /// 実行中プロセスのワークツリーまたは作業フォルダが削除されているか。
+    #[serde(default)]
+    pub orphaned_worktree: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,9 +127,14 @@ pub struct AppOverview {
     #[serde(flatten)]
     pub status: AppStatus,
     pub registered: bool,
-    pub working_directory: Option<String>,
     /// 待ち受け中のTCPポート。調べられなければ `None`。
     pub ports: Option<Vec<u16>>,
+    /// 設定されている予定TCPポート。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub configured_ports: Vec<u16>,
+    /// 他アプリや他プロセスとの予定ポート重複警告。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub port_warnings: Vec<String>,
     /// この登録では起動できない理由。
     pub config_error: Option<String>,
 }
@@ -189,14 +203,42 @@ impl Manager {
     }
 
     pub fn status(&self, id: &str) -> Result<AppStatus, AppError> {
+        let configured = config::find(&self.paths.apps_file(), id).ok();
         if let Some(record) = self.refreshed().records.get(id) {
-            return Ok(self.describe(id, record));
+            let mut status = self.describe(id, record);
+            if status.state != AppState::Running
+                && let Some(config) = configured
+            {
+                status.working_directory =
+                    Some(config.working_directory.to_string_lossy().into_owned());
+                status.git = git::resolve(&config.working_directory, config.git.as_ref());
+            } else if status.state == AppState::Running
+                && status.working_directory.is_none()
+                && let Some(config) = configured
+            {
+                let wd = config.working_directory.to_string_lossy().into_owned();
+                status.git = git::resolve(&config.working_directory, config.git.as_ref());
+                status.orphaned_worktree =
+                    !config.working_directory.exists()
+                        || status.git.as_ref().is_some_and(|git| git.missing);
+                status.working_directory = Some(wd);
+            }
+            return Ok(status);
         }
         let config = config::find(&self.paths.apps_file(), id)?;
+        let git = git::resolve(&config.working_directory, config.git.as_ref());
         Ok(AppStatus {
             name: config.name.unwrap_or_else(|| id.to_owned()),
+            working_directory: Some(config.working_directory.to_string_lossy().into_owned()),
+            git,
             ..self.blank_status(id)
         })
+    }
+
+    pub async fn inspect_git(&self, path: String) -> GitInspection {
+        tokio::task::spawn_blocking(move || git::inspect(Path::new(&path)))
+            .await
+            .unwrap_or_default()
     }
 
     pub async fn app_settings(
@@ -218,8 +260,15 @@ impl Manager {
             let inner = self.refreshed();
             inner
                 .records
-                .keys()
-                .map(|id| (id.clone(), inner.handles.get(id).map(|process| process.pid)))
+                .iter()
+                .map(|(id, record)| {
+                    let pid = inner.handles.get(id).map(|process| process.pid);
+                    let git = match record {
+                        Record::Running { git, .. } => git.clone(),
+                        Record::Exited { .. } => None,
+                    };
+                    (id.clone(), settings::RunningInfo { pid, git })
+                })
                 .collect()
         };
         tokio::task::spawn_blocking(move || settings::save(&file, draft, &processes))
@@ -267,10 +316,10 @@ impl Manager {
         logs::prune(&self.paths);
     }
 
-    pub async fn start(&self, id: &str) -> Result<AppStatus, AppError> {
+    pub async fn start(&self, id: &str, allow_port_conflict: bool) -> Result<AppStatus, AppError> {
         let operation = self.operation(id);
         let _guard = operation.lock().await;
-        self.launch(id).await
+        self.launch(id, allow_port_conflict).await
     }
 
     pub async fn stop(&self, id: &str, force: bool) -> Result<AppStatus, AppError> {
@@ -283,13 +332,22 @@ impl Manager {
         self.ask_to_exit(id).await
     }
 
-    pub async fn restart(&self, id: &str) -> Result<AppStatus, AppError> {
+    pub async fn restart(
+        &self,
+        id: &str,
+        allow_port_conflict: bool,
+    ) -> Result<AppStatus, AppError> {
         let operation = self.operation(id);
         let _guard = operation.lock().await;
-        // 設定の誤りで起動できないのに、動いているアプリを止めてしまわないようにする。
-        config::find(&self.paths.apps_file(), id)?.command()?;
+        // 設定の誤りや他プロセスのポート重複で起動できないのに、動いているアプリを止めない。
+        let config = config::find(&self.paths.apps_file(), id)?;
+        config.command()?;
+        if !allow_port_conflict {
+            let own_pid = self.refreshed().handles.get(id).map(|process| process.pid);
+            self.check_port_conflicts(&config, own_pid).await?;
+        }
         self.ask_to_exit(id).await?;
-        self.launch(id).await
+        self.launch(id, allow_port_conflict).await
     }
 
     /// 実行中のJavaプロセスに、管理対象かどうかを付けて返す。
@@ -318,26 +376,87 @@ impl Manager {
             Err(e) => (Vec::new(), Some(e.message)),
         };
 
+        let listeners = tokio::task::spawn_blocking(java::listening_ports)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
         let inner = self.refreshed();
-        let entry =
-            |status: AppStatus, working_directory: Option<String>, config_error, registered| {
-                let process = managed
-                    .iter()
-                    .find(|process| Some(process.pid) == status.pid);
-                AppOverview {
-                    working_directory: working_directory
-                        .or_else(|| process.and_then(|process| process.working_directory.clone())),
-                    ports: match (process, status.state) {
-                        (Some(process), _) => process.ports.clone(),
-                        // 起動した直後で、まだJavaとして見つからない。
-                        (None, AppState::Running) => None,
-                        (None, _) => Some(Vec::new()),
-                    },
-                    config_error,
-                    status,
-                    registered,
+        let running_owners: BTreeMap<u32, (String, Option<GitInfo>)> = inner
+            .handles
+            .iter()
+            .map(|(id, process)| {
+                let git = match inner.records.get(id) {
+                    Some(Record::Running { git, .. }) => git.clone(),
+                    _ => None,
+                };
+                (process.pid, (id.clone(), git))
+            })
+            .collect();
+        let summary_ports: Vec<(String, Vec<u16>)> = summaries
+            .iter()
+            .map(|summary| (summary.id.clone(), summary.ports.clone()))
+            .collect();
+
+        let entry = |mut status: AppStatus,
+                     configured_wd: Option<String>,
+                     configured_git: Option<&crate::git::GitConfig>,
+                     configured_ports: Vec<u16>,
+                     config_error: Option<String>,
+                     registered: bool| {
+            let process = managed
+                .iter()
+                .find(|process| Some(process.pid) == status.pid);
+            if status.state == AppState::Running {
+                if status.working_directory.is_none() {
+                    status.working_directory = process
+                        .and_then(|process| process.working_directory.clone())
+                        .or(configured_wd);
                 }
-            };
+                if status.git.is_none()
+                    && let Some(wd) = status.working_directory.as_deref()
+                {
+                    status.git = git::resolve(Path::new(wd), configured_git);
+                }
+                if let Some(wd) = status.working_directory.as_deref()
+                    && !Path::new(wd).exists()
+                {
+                    status.orphaned_worktree = true;
+                    if let Some(git) = status.git.as_mut() {
+                        git.missing = true;
+                    }
+                }
+            } else {
+                status.working_directory = configured_wd;
+                status.git = status
+                    .working_directory
+                    .as_deref()
+                    .and_then(|wd| git::resolve(Path::new(wd), configured_git));
+                status.orphaned_worktree = false;
+            }
+
+            let port_warnings = collect_port_warnings(
+                &status.id,
+                &configured_ports,
+                status.pid,
+                &summary_ports,
+                &listeners,
+                &running_owners,
+            );
+            AppOverview {
+                ports: match (process, status.state) {
+                    (Some(process), _) => process.ports.clone(),
+                    // 起動した直後で、まだJavaとして見つからない。
+                    (None, AppState::Running) => None,
+                    (None, _) => Some(Vec::new()),
+                },
+                configured_ports,
+                port_warnings,
+                config_error,
+                status,
+                registered,
+            }
+        };
         let mut apps: Vec<AppOverview> = summaries
             .into_iter()
             .map(|summary| {
@@ -349,12 +468,26 @@ impl Manager {
                 if status.state != AppState::Running {
                     status.name = summary.name.unwrap_or(summary.id);
                 }
-                entry(status, summary.working_directory, summary.error, true)
+                entry(
+                    status,
+                    summary.working_directory,
+                    summary.git.as_ref(),
+                    summary.ports,
+                    summary.error,
+                    true,
+                )
             })
             .collect();
         for (id, record) in &inner.records {
             if inner.handles.contains_key(id) && apps.iter().all(|app| app.status.id != *id) {
-                apps.push(entry(self.describe(id, record), None, None, false));
+                apps.push(entry(
+                    self.describe(id, record),
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                    false,
+                ));
             }
         }
         Ok(Overview {
@@ -407,7 +540,59 @@ impl Manager {
         }
     }
 
-    async fn launch(&self, id: &str) -> Result<AppStatus, AppError> {
+    async fn check_port_conflicts(
+        &self,
+        config: &config::AppConfig,
+        own_pid: Option<u32>,
+    ) -> Result<(), AppError> {
+        if config.ports.is_empty() {
+            return Ok(());
+        }
+        let listeners = tokio::task::spawn_blocking(java::listening_ports)
+            .await
+            .map_err(|error| AppError::new("port_check_failed", error.to_string()))?
+            .unwrap_or_default();
+        let running_owners: BTreeMap<u32, (String, Option<GitInfo>)> = {
+            let inner = self.refreshed();
+            inner
+                .handles
+                .iter()
+                .map(|(id, process)| {
+                    let git = match inner.records.get(id) {
+                        Some(Record::Running { git, .. }) => git.clone(),
+                        _ => None,
+                    };
+                    (process.pid, (id.clone(), git))
+                })
+                .collect()
+        };
+        let mut conflicts = Vec::new();
+        for &port in &config.ports {
+            let mut pids: Vec<u32> = listeners
+                .iter()
+                .filter(|(pid, ports)| Some(**pid) != own_pid && ports.contains(&port))
+                .map(|(pid, _)| *pid)
+                .collect();
+            pids.sort_unstable();
+            for pid in pids {
+                let owner = format_pid_owner(pid, &running_owners);
+                conflicts.push(format!("TCPポート {port} は{owner}が使用中です。"));
+            }
+        }
+        if conflicts.is_empty() {
+            Ok(())
+        } else {
+            Err(AppError::new(
+                "port_conflict",
+                format!(
+                    "起動前にポートの重複を検出しました:\n{}",
+                    conflicts.join("\n")
+                ),
+            ))
+        }
+    }
+
+    async fn launch(&self, id: &str, allow_port_conflict: bool) -> Result<AppStatus, AppError> {
         if let Some(process) = self.refreshed().handles.get(id) {
             return Err(AppError::new(
                 "already_running",
@@ -416,6 +601,11 @@ impl Manager {
         }
         let config = config::find(&self.paths.apps_file(), id)?;
         let mut command = config.command()?;
+        if !allow_port_conflict {
+            self.check_port_conflicts(&config, None).await?;
+        }
+        let working_directory = config.working_directory.to_string_lossy().into_owned();
+        let git_info = git::resolve(&config.working_directory, config.git.as_ref());
         let failed = |message: String| {
             let message = format!("アプリ「{id}」を起動できません: {message}");
             AppError::new("app_start_failed", message)
@@ -441,7 +631,14 @@ impl Manager {
         let process = Arc::new(ProcessHandle::new(child.id(), OwnedHandle::from(child)));
 
         let name = config.name.unwrap_or_else(|| id.to_owned());
-        if let Err(e) = self.remember(id, name, capture.run, &process) {
+        if let Err(e) = self.remember(
+            id,
+            name,
+            capture.run,
+            Some(working_directory),
+            git_info,
+            &process,
+        ) {
             // 記録できないと、常駐プロセスが入れ替わったときに管理を引き継げない。
             let _ = process.terminate_tree();
             return Err(failed(format!("状態を保存できません: {e}")));
@@ -469,6 +666,8 @@ impl Manager {
         id: &str,
         name: String,
         log_run: String,
+        working_directory: Option<String>,
+        git: Option<GitInfo>,
         process: &Arc<ProcessHandle>,
     ) -> io::Result<()> {
         let record = Record::Running {
@@ -477,6 +676,8 @@ impl Manager {
             created: process.created()?,
             stop_requested: None,
             log_run: Some(log_run),
+            working_directory,
+            git,
         };
         let mut inner = self.lock();
         let previous = inner.records.insert(id.to_owned(), record);
@@ -607,6 +808,9 @@ impl Manager {
             stop_reason: None,
             stdout_log: stdout.to_string_lossy().into_owned(),
             stderr_log: stderr.to_string_lossy().into_owned(),
+            working_directory: None,
+            git: None,
+            orphaned_worktree: false,
         }
     }
 
@@ -619,14 +823,31 @@ impl Manager {
         };
         match record.clone() {
             Record::Running {
-                name, pid, created, ..
-            } => AppStatus {
                 name,
-                state: AppState::Running,
-                pid: Some(pid),
-                started_at: crate::process::to_datetime(created),
-                ..blank
-            },
+                pid,
+                created,
+                working_directory,
+                git,
+                ..
+            } => {
+                let wd_path = working_directory.as_deref().map(Path::new);
+                let live_git = git
+                    .as_ref()
+                    .map(|recorded| git::refresh_recorded(recorded, wd_path))
+                    .or_else(|| wd_path.and_then(git::detect));
+                let orphaned_worktree = live_git.as_ref().is_some_and(|info| info.missing)
+                    || wd_path.is_some_and(|path| !path.exists());
+                AppStatus {
+                    name,
+                    state: AppState::Running,
+                    pid: Some(pid),
+                    started_at: crate::process::to_datetime(created),
+                    working_directory,
+                    git: live_git,
+                    orphaned_worktree,
+                    ..blank
+                }
+            }
             Record::Exited {
                 name,
                 exit_code,
@@ -655,6 +876,50 @@ impl Inner {
             .find(|(_, process)| process.pid == pid)
             .map(|(id, _)| id.clone())
     }
+}
+
+fn format_pid_owner(pid: u32, running_owners: &BTreeMap<u32, (String, Option<GitInfo>)>) -> String {
+    running_owners
+        .get(&pid)
+        .map(|(id, git)| match git {
+            Some(git) => format!("アプリ「{id}」（{} / PID {pid}）", git.label()),
+            None => format!("アプリ「{id}」（PID {pid}）"),
+        })
+        .unwrap_or_else(|| format!("PID {pid}"))
+}
+
+fn collect_port_warnings(
+    id: &str,
+    configured_ports: &[u16],
+    own_pid: Option<u32>,
+    all_apps: &[(String, Vec<u16>)],
+    listeners: &HashMap<u32, Vec<u16>>,
+    running_owners: &BTreeMap<u32, (String, Option<GitInfo>)>,
+) -> Vec<String> {
+    if configured_ports.is_empty() {
+        return Vec::new();
+    }
+    let mut warnings = Vec::new();
+    for &port in configured_ports {
+        for (other_id, other_ports) in all_apps {
+            if !other_id.eq_ignore_ascii_case(id) && other_ports.contains(&port) {
+                warnings.push(format!(
+                    "TCPポート {port} はアプリ「{other_id}」でも使用予定です。"
+                ));
+            }
+        }
+        let mut pids: Vec<u32> = listeners
+            .iter()
+            .filter(|(pid, ports)| Some(**pid) != own_pid && ports.contains(&port))
+            .map(|(pid, _)| *pid)
+            .collect();
+        pids.sort_unstable();
+        for pid in pids {
+            let owner = format_pid_owner(pid, running_owners);
+            warnings.push(format!("TCPポート {port} は{owner}が使用中です。"));
+        }
+    }
+    warnings
 }
 
 /// コンソールの切り替えは呼び出したプロセス全体に影響するため、補助プロセスに任せる。

@@ -46,6 +46,9 @@ pub fn overview(overview: &Overview) -> String {
         if let Some(error) = &app.config_error {
             lines.push(format!("  設定エラー: {}", message(error)));
         }
+        for warning in &app.port_warnings {
+            lines.push(format!("  ポート警告: {}", message(warning)));
+        }
     }
     lines.push("そのほかのJava".to_owned());
     if overview.external.is_empty() {
@@ -102,9 +105,21 @@ fn table(processes: &[JavaProcess]) -> String {
         lines.push(align(row, &widths));
         lines.push(format!("  実行ファイル: {}", text(&process.executable)));
         lines.push(format!(
-            "  作業フォルダ: {}",
-            text(&process.working_directory)
+            "  作業フォルダ: {}{}",
+            text(&process.working_directory),
+            if process.working_directory_missing {
+                "（削除済み）"
+            } else {
+                ""
+            }
         ));
+        if let Some(git) = &process.git {
+            lines.push(format!(
+                "  Git:          {}（{}）",
+                printable(&git.label()),
+                printable(&git.worktree_path)
+            ));
+        }
         lines.push(format!("  コマンド:     {}", text(&process.command)));
     }
     lines.join("\n")
@@ -140,6 +155,20 @@ pub fn status(status: &AppStatus) -> String {
         printable(&status.name),
         status.id
     )];
+    if let Some(git) = &status.git {
+        let missing = if git.missing { " [削除済み]" } else { "" };
+        lines.push(format!(
+            "  Git:        {}（{}）{missing}",
+            printable(&git.label()),
+            printable(&git.worktree_path)
+        ));
+    }
+    if let Some(dir) = &status.working_directory {
+        lines.push(format!("  作業フォルダ: {}", printable(dir)));
+    }
+    if status.orphaned_worktree {
+        lines.push("  警告:       削除済みワークツリーの残存プロセスです".to_owned());
+    }
     if status.pid.is_some() || status.stop_reason.is_some() {
         lines.push(format!("  標準出力:   {}", status.stdout_log));
         lines.push(format!("  エラー出力: {}", status.stderr_log));
@@ -229,6 +258,8 @@ mod tests {
             ports: None,
             managed: false,
             app_id: None,
+            git: None,
+            working_directory_missing: false,
         }
     }
 

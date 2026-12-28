@@ -40,6 +40,14 @@ public class App {
             Thread.sleep(120_000);
             return;
         }
+        if (mode.equals("listen")) {
+            int port = Integer.parseInt(args[1]);
+            try (var server = new java.net.ServerSocket(port, 0, java.net.InetAddress.getByName("127.0.0.1"))) {
+                Files.writeString(dir.resolve("ready.txt"), "listening:" + server.getLocalPort());
+                Thread.sleep(120_000);
+            }
+            return;
+        }
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try {
                 if (mode.equals("stubborn")) Thread.sleep(60_000);
@@ -498,6 +506,7 @@ fn settings_round_trip_with_dpapi_and_do_not_stop_a_deleted_app() {
         ciphertext
     );
 
+    drop(listener);
     let started = sandbox.json(&["start", "other"]);
     assert_eq!(started["name"], "変更後");
     assert_eq!(sandbox.wait_ready(), "hello world|test|");
@@ -525,6 +534,183 @@ fn settings_round_trip_with_dpapi_and_do_not_stop_a_deleted_app() {
             .len(),
         1
     );
+}
+
+#[test]
+fn manages_git_worktrees_detects_port_conflicts_and_orphaned_processes() {
+    let sandbox = Sandbox::new("worktrees");
+    let main_repo = sandbox.home.join("demo-repo");
+    let feature_wt = sandbox.home.join("demo-repo-feature");
+    fs::create_dir_all(&main_repo).unwrap();
+
+    let run_git = |dir: &Path, args: &[&str]| {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("gitコマンドが必要です");
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    run_git(&main_repo, &["init", "-b", "main"]);
+    run_git(&main_repo, &["config", "user.email", "test@example.com"]);
+    run_git(&main_repo, &["config", "user.name", "Test"]);
+    fs::write(main_repo.join("App.java"), APP).unwrap();
+    run_git(&main_repo, &["add", "App.java"]);
+    run_git(&main_repo, &["commit", "-m", "initial"]);
+    run_git(
+        &main_repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature/wt",
+            feature_wt.to_str().unwrap(),
+        ],
+    );
+
+    for dir in [&main_repo, &feature_wt] {
+        let status = Command::new(jdk().join("bin/javac"))
+            .args(["-encoding", "UTF-8", "App.java"])
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    // 競合テスト用の空きポートを2つ確保する。
+    let main_port = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let feature_port = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+
+    let config = json!({
+        "apps": [
+            {
+                "id": "wt-main",
+                "name": "Demo API",
+                "jdk": jdk(),
+                "classpath": ["."],
+                "mainClass": "App",
+                "args": ["listen", main_port.to_string()],
+                "workingDirectory": main_repo,
+                "ports": [main_port],
+                "git": {
+                    "repository": "demo-repo",
+                    "worktreePath": main_repo,
+                    "branch": "main"
+                }
+            },
+            {
+                "id": "wt-feature",
+                "name": "Demo API",
+                "jdk": jdk(),
+                "classpath": ["."],
+                "mainClass": "App",
+                "args": ["listen", feature_port.to_string()],
+                "workingDirectory": feature_wt,
+                "ports": [feature_port]
+            },
+            {
+                "id": "wt-conflict",
+                "name": "Demo Conflict",
+                "jdk": jdk(),
+                "classpath": ["."],
+                "mainClass": "App",
+                "args": ["quiet"],
+                "workingDirectory": feature_wt,
+                "ports": [main_port]
+            }
+        ]
+    });
+    fs::write(sandbox.home.join("apps.json"), config.to_string()).unwrap();
+
+    // 1. 複数ワークツリーから独立起動し、所属ワークツリーと作業ディレクトリを確認する。
+    let main_started = sandbox.json(&["start", "wt-main"]);
+    assert_eq!(main_started["state"], "running");
+    assert_eq!(main_started["git"]["repository"], "demo-repo");
+    assert_eq!(main_started["git"]["branch"], "main");
+    assert_eq!(main_started["orphanedWorktree"], false);
+    assert!(
+        main_started["workingDirectory"]
+            .as_str()
+            .unwrap()
+            .ends_with("demo-repo")
+    );
+
+    let feature_started = sandbox.json(&["start", "wt-feature"]);
+    assert_eq!(feature_started["state"], "running");
+    assert_eq!(feature_started["git"]["repository"], "demo-repo");
+    assert_eq!(feature_started["git"]["branch"], "feature/wt");
+    assert_eq!(feature_started["git"]["linkedWorktree"], true);
+    assert_ne!(main_started["pid"], feature_started["pid"]);
+
+    // 2. 起動前のポート重複検出と一覧での警告、および --allow-port-conflict での起動を確認する。
+    let overview_before = sandbox.json(&["list", "--all"]);
+    let conflict_entry = overview_before["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|app| app["id"] == "wt-conflict")
+        .unwrap();
+    assert!(
+        conflict_entry["portWarnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning.as_str().unwrap().contains("wt-main"))
+    );
+
+    let conflict_error = sandbox.error(&["start", "wt-conflict"], "port_conflict");
+    assert!(conflict_error.contains("wt-main"));
+    assert!(conflict_error.contains("demo-repo @ main"));
+
+    let forced_start = sandbox.json(&["start", "wt-conflict", "--allow-port-conflict"]);
+    assert_eq!(forced_start["state"], "running");
+    assert_eq!(sandbox.json(&["stop", "wt-conflict"])["state"], "stopped");
+
+    // 3. wt-main を停止しても別ワークツリー（wt-feature）を誤停止しない。
+    assert_eq!(sandbox.json(&["stop", "wt-main"])["state"], "stopped");
+    let feature_still_running = sandbox.json(&["status", "wt-feature"]);
+    assert_eq!(feature_still_running["state"], "running");
+    assert_eq!(feature_still_running["pid"], feature_started["pid"]);
+
+    // 4. ワークツリーを削除すると残存プロセスとして検出され、そのまま停止できる。
+    // Windowsでは実行中の作業フォルダ自体はロックされることがあるため、.git の削除と worktree prune で削除済み状態を再現する。
+    let _ = Command::new("git")
+        .args(["worktree", "remove", "--force", feature_wt.to_str().unwrap()])
+        .current_dir(&main_repo)
+        .output();
+    let _ = fs::remove_file(feature_wt.join(".git"));
+    let _ = Command::new("git")
+        .args(["worktree", "prune"])
+        .current_dir(&main_repo)
+        .output();
+
+    let orphaned = sandbox.json(&["status", "wt-feature"]);
+    assert_eq!(orphaned["state"], "running");
+    assert_eq!(orphaned["orphanedWorktree"], true);
+    assert_eq!(orphaned["git"]["missing"], true);
+
+    let overview_orphaned = sandbox.json(&["list", "--all"]);
+    let orphaned_entry = overview_orphaned["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|app| app["id"] == "wt-feature")
+        .unwrap();
+    assert_eq!(orphaned_entry["orphanedWorktree"], true);
+
+    assert_eq!(sandbox.json(&["stop", "wt-feature"])["state"], "stopped");
 }
 
 #[test]

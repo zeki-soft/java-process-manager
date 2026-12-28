@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
+use crate::git::{self, GitInfo};
 use windows::Jvm;
 
 /// 実行中のJavaプロセス。取得できなかった項目は `None`。
@@ -30,6 +31,12 @@ pub struct JavaProcess {
     pub managed: bool,
     /// 管理対象のアプリID。
     pub app_id: Option<String>,
+    /// 作業フォルダから検出したGitワークツリー情報。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitInfo>,
+    /// 取得した作業フォルダが既に削除されているか。
+    #[serde(default)]
+    pub working_directory_missing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +118,18 @@ pub fn list() -> io::Result<ProcessList> {
                 Jvm::Loaded(path) => windows::product_version(path),
                 _ => process.exe().and_then(windows::product_version),
             };
+            let working_directory = process.cwd().and_then(path_text);
+            let (git, working_directory_missing) = match working_directory.as_deref() {
+                Some(dir) => {
+                    let path = Path::new(dir);
+                    if path.exists() {
+                        (git::detect(path), false)
+                    } else {
+                        (None, true)
+                    }
+                }
+                None => (None, false),
+            };
             JavaProcess {
                 pid,
                 name: process.name().to_string_lossy().into_owned(),
@@ -121,12 +140,14 @@ pub fn list() -> io::Result<ProcessList> {
                     seconds => DateTime::from_timestamp(seconds as i64, 0),
                 },
                 java_version,
-                working_directory: process.cwd().and_then(path_text),
+                working_directory,
                 ports: ports
                     .as_ref()
                     .map(|ports| ports.get(&pid).cloned().unwrap_or_default()),
                 managed: false,
                 app_id: None,
+                git,
+                working_directory_missing,
             }
         })
         .collect();

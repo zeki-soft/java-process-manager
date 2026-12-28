@@ -4,7 +4,7 @@ use crate::apps::settings::SaveSettings;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -21,6 +21,8 @@ pub enum Method {
     /// 登録したアプリを操作する。
     Start {
         id: String,
+        #[serde(default)]
+        allow_port_conflict: bool,
     },
     Stop {
         id: String,
@@ -28,6 +30,8 @@ pub enum Method {
     },
     Restart {
         id: String,
+        #[serde(default)]
+        allow_port_conflict: bool,
     },
     Status {
         id: String,
@@ -36,6 +40,10 @@ pub enum Method {
     Logs {
         id: String,
         lines: u16,
+    },
+    /// 指定パスのGitワークツリー情報を調べる。
+    InspectGit {
+        path: String,
     },
     AppSettings {
         id: Option<String>,

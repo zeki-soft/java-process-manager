@@ -2,6 +2,32 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type DaemonInfo = { version: string; protocol: number; pid: number };
 
+export type GitConfig = {
+  repository: string | null;
+  worktreePath: string | null;
+  branch: string | null;
+};
+
+export type GitInfo = {
+  repository: string;
+  repositoryPath?: string | null;
+  worktreePath: string;
+  branch?: string | null;
+  commit?: string | null;
+  linkedWorktree?: boolean;
+  missing?: boolean;
+};
+
+export type GitInspection = {
+  current: GitInfo | null;
+  worktrees: GitInfo[];
+};
+
+export function gitLabel(git: GitInfo): string {
+  const head = git.branch || git.commit || "HEAD";
+  return `${git.repository} @ ${head}`;
+}
+
 export type AppOverview = {
   id: string;
   name: string;
@@ -13,7 +39,11 @@ export type AppOverview = {
   exitedAt: string | null;
   stopReason: "requested" | "forced" | "exited" | "unknown" | null;
   workingDirectory: string | null;
+  git?: GitInfo | null;
+  orphanedWorktree?: boolean;
   ports: number[] | null;
+  configuredPorts?: number[];
+  portWarnings?: string[];
   configError: string | null;
 };
 
@@ -24,6 +54,8 @@ export type JavaProcess = {
   startedAt: string | null;
   workingDirectory: string | null;
   ports: number[] | null;
+  git?: GitInfo | null;
+  workingDirectoryMissing?: boolean;
 };
 
 export type Overview = {
@@ -50,6 +82,7 @@ export type AppSettings = {
   env: Record<string, string>;
   logRetentionDays: number | null;
   ports?: number[];
+  git?: GitConfig | null;
 };
 
 export type SettingsView = {
@@ -67,7 +100,7 @@ export type SettingsChange = {
   acceptPortWarnings: boolean;
 };
 
-export type SettingsPath = "jdk" | "jar" | "workingDirectory";
+export type SettingsPath = "jdk" | "jar" | "workingDirectory" | "worktreePath";
 
 export type LogStream = "stdout" | "stderr";
 export type LogRun = { id: string; startedAt: string | null };
@@ -83,9 +116,12 @@ export type LogPage = {
 /** 常駐プロセスに接続する。動いていなければ起動する。ほかの呼び出しは起動しない。 */
 export const connectBackend = () => invoke<DaemonInfo>("connect_backend");
 export const fetchOverview = () => invoke<Overview>("overview");
-export const startApp = (id: string) => invoke("start_app", { id });
+export const startApp = (id: string, allowPortConflict = false) =>
+  invoke("start_app", allowPortConflict ? { id, allowPortConflict } : { id });
 export const stopApp = (id: string, force: boolean) => invoke("stop_app", { id, force });
-export const restartApp = (id: string) => invoke("restart_app", { id });
+export const restartApp = (id: string, allowPortConflict = false) =>
+  invoke("restart_app", allowPortConflict ? { id, allowPortConflict } : { id });
+export const inspectGit = (path: string) => invoke<GitInspection>("inspect_git", { path });
 export const appSettings = (id: string | null) => invoke<SettingsView>("app_settings", { id });
 export const saveAppSettings = (draft: SettingsChange) =>
   invoke<{ saved: boolean; warnings: string[] }>("save_app_settings", { draft });

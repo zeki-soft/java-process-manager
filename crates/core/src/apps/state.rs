@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::StopReason;
+use crate::git::GitInfo;
 
 pub type Records = BTreeMap<String, Record>;
 
@@ -22,6 +23,10 @@ pub enum Record {
         stop_requested: Option<StopReason>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         log_run: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        working_directory: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git: Option<GitInfo>,
     },
     #[serde(rename_all = "camelCase")]
     Exited {
@@ -83,6 +88,8 @@ mod tests {
             created: u64::MAX,
             stop_requested: Some(StopReason::Requested),
             log_run: None,
+            working_directory: Some(r"C:\work\app".to_owned()),
+            git: None,
         };
         let records = Records::from([("app".to_owned(), record)]);
         save(&file, &records).unwrap();
