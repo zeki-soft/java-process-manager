@@ -31,6 +31,7 @@ export type Overview = {
   unreadableCount: number;
   appsFile: string;
   configError: string | null;
+  trayErrors?: Record<string, BackendError>;
 };
 
 export type BackendError = { code: string; message: string };

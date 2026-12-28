@@ -179,6 +179,18 @@ test("正常終了しないときだけ、強制終了を選べる", async () =>
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+test("トレイで失敗した停止の理由を表示し、画面から強制終了できる", async () => {
+  data.trayErrors = { api: { code: "stop_timeout", message: "トレイから停止できませんでした" } };
+  handlers.stop_app = () => {
+    data = { ...data, apps: [app("api")], trayErrors: {} };
+  };
+  await open();
+  expect(within(row("apiアプリ")).getByRole("alert").textContent).toContain("トレイから停止できませんでした");
+  await click(button(row("apiアプリ"), "強制終了"));
+  expect(calls("stop_app")).toEqual([["stop_app", { id: "api", force: true }]]);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("外部起動は、確認してから起動時刻を添えて強制終了する", async () => {
   await open();
   const external = screen.getByRole("region", { name: /そのほかのJava/ });

@@ -1,19 +1,37 @@
-//! GUI。管理状態は持たず、常駐プロセスへの接続だけを画面に提供する。
+//! 管理画面とシステムトレイ。Javaアプリの管理は常駐プロセスに委ねる。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod tray;
+
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use java_manager_core::{
     apps::{AppStatus, Overview, StoppedProcess},
     client::{Client, ClientError},
     launch,
+    pipe::PIPE_ENV,
     protocol::DaemonInfo,
 };
 use serde::Serialize;
+use tauri::{
+    AppHandle, RunEvent, State, WindowEvent,
+    tray::{MouseButton, MouseButtonState, TrayIconEvent},
+};
+use uuid::Uuid;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct CommandError {
     code: String,
     message: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopOverview {
+    #[serde(flatten)]
+    overview: Overview,
+    tray_errors: BTreeMap<String, CommandError>,
 }
 
 impl From<ClientError> for CommandError {
@@ -35,22 +53,33 @@ async fn connect_backend() -> Result<DaemonInfo, CommandError> {
 // 画面の定期更新が起動し直してしまわないようにするため。
 
 #[tauri::command]
-async fn overview() -> Result<Overview, CommandError> {
-    Ok(Client::for_current_user()?.overview().await?)
+async fn overview(app: AppHandle) -> Result<DesktopOverview, CommandError> {
+    let overview = tray::refresh(&app).await?;
+    Ok(DesktopOverview {
+        overview,
+        tray_errors: tray::errors(&app),
+    })
 }
 
 #[tauri::command]
-async fn start_app(id: String) -> Result<AppStatus, CommandError> {
+async fn start_app(id: String, tray: State<'_, tray::Shared>) -> Result<AppStatus, CommandError> {
+    tray.clear_error(&id);
     Ok(Client::for_current_user()?.start(&id).await?)
 }
 
 #[tauri::command]
-async fn stop_app(id: String, force: bool) -> Result<AppStatus, CommandError> {
+async fn stop_app(
+    id: String,
+    force: bool,
+    tray: State<'_, tray::Shared>,
+) -> Result<AppStatus, CommandError> {
+    tray.clear_error(&id);
     Ok(Client::for_current_user()?.stop(&id, force).await?)
 }
 
 #[tauri::command]
-async fn restart_app(id: String) -> Result<AppStatus, CommandError> {
+async fn restart_app(id: String, tray: State<'_, tray::Shared>) -> Result<AppStatus, CommandError> {
+    tray.clear_error(&id);
     Ok(Client::for_current_user()?.restart(&id).await?)
 }
 
@@ -64,7 +93,46 @@ async fn stop_external(
 }
 
 fn main() {
+    let mut context = tauri::generate_context!();
+    // 明示的に分離した開発環境ごとに1つのGUIを許す。
+    if let Ok(pipe) = std::env::var(PIPE_ENV)
+        && !pipe.is_empty()
+    {
+        let id = Uuid::new_v5(&Uuid::NAMESPACE_URL, pipe.as_bytes());
+        context
+            .config_mut()
+            .identifier
+            .push_str(&format!(".{}", id.simple()));
+    }
+
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            tray::show_window(app)
+        }))
+        .manage(tray::Shared::default())
+        .setup(|app| tray::setup(app.handle()))
+        .on_menu_event(|app, event| tray::menu_event(app, event.id().as_ref()))
+        .on_tray_icon_event(|app, event| {
+            if let TrayIconEvent::Click {
+                id,
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+                && id.as_ref() == tray::ID
+            {
+                tray::show_window(app);
+            }
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main"
+                && let WindowEvent::CloseRequested { api, .. } = event
+                && window.hide().is_ok()
+            {
+                api.prevent_close();
+                tray::notify_hidden();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             connect_backend,
             overview,
@@ -73,6 +141,11 @@ fn main() {
             restart_app,
             stop_external,
         ])
-        .run(tauri::generate_context!())
-        .expect("GUIを起動できませんでした");
+        .build(context)
+        .expect("GUIを起動できませんでした")
+        .run(|_, event| {
+            if matches!(event, RunEvent::Exit) {
+                tray::remove();
+            }
+        });
 }
