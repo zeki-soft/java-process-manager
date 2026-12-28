@@ -6,6 +6,7 @@ use std::{
 
 use java_manager_core::{
     client::{Client, ClientError},
+    paths::Paths,
     protocol::PROTOCOL_VERSION,
     server::{ServeOutcome, serve},
 };
@@ -25,11 +26,15 @@ fn unique_pipe() -> String {
     )
 }
 
+fn paths() -> Paths {
+    Paths::in_folder(std::env::temp_dir().join(format!("java-manager-test-{}", std::process::id())))
+}
+
 async fn start() -> (Client, String, JoinHandle<io::Result<ServeOutcome>>) {
     let name = unique_pipe();
     let server = tokio::spawn({
         let name = name.clone();
-        async move { serve(&name).await }
+        async move { serve(&name, paths()).await }
     });
     let client = Client::new(name.clone());
     for _ in 0..100 {
@@ -84,7 +89,10 @@ async fn list_excludes_non_java_processes() {
 #[tokio::test]
 async fn second_server_reports_already_running() {
     let (client, name, _server) = start().await;
-    assert_eq!(serve(&name).await.unwrap(), ServeOutcome::AlreadyRunning);
+    assert_eq!(
+        serve(&name, paths()).await.unwrap(),
+        ServeOutcome::AlreadyRunning
+    );
     client.ping().await.unwrap();
 }
 

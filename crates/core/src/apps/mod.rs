@@ -1,0 +1,495 @@
+//! 登録したJavaアプリの起動・停止・再起動。
+
+mod config;
+mod output;
+mod state;
+
+use std::{
+    collections::HashMap,
+    env,
+    fs::{self, File},
+    io,
+    os::windows::{io::OwnedHandle, process::CommandExt},
+    process::{Command, Stdio},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+use crate::{
+    java::{self, ProcessList},
+    paths::Paths,
+    process::ProcessHandle,
+};
+use state::{Record, Records};
+
+/// 補助プロセスとして呼ばれたことを示す、常駐プロセスの引数。
+pub const SEND_CTRL_C_ARG: &str = "--send-ctrl-c";
+/// この間に0以外で終了したら、起動の失敗とみなす。
+const STARTUP_WINDOW: Duration = Duration::from_secs(2);
+const GRACEFUL_TIMEOUT: Duration = Duration::from_secs(10);
+const KILL_TIMEOUT: Duration = Duration::from_secs(5);
+const HELPER_TIMEOUT: Duration = Duration::from_secs(5);
+const FAILURE_LINES: usize = 20;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl AppError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AppState {
+    Running,
+    Stopped,
+    /// 停止を頼んでいないのに、0以外で終了した。
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StopReason {
+    /// 正常終了を頼んだ。
+    Requested,
+    /// 強制終了した。
+    Forced,
+    /// 自分で終了した。
+    Exited,
+    /// 常駐プロセスが動いていない間に終了した。
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppStatus {
+    pub id: String,
+    pub name: String,
+    pub state: AppState,
+    pub pid: Option<u32>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub exit_code: Option<u32>,
+    pub exited_at: Option<DateTime<Utc>>,
+    /// 一度も起動していなければ `None`。
+    pub stop_reason: Option<StopReason>,
+    pub stdout_log: String,
+    pub stderr_log: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoppedProcess {
+    pub stopped: bool,
+    pub pid: u32,
+}
+
+/// アプリの管理。常駐プロセスに1つだけ置く。
+///
+/// 終了の監視はせず、問い合わせのたびにハンドルで確かめる。ハンドルを持つ限り、
+/// 終了した後でも終了コードを読める。
+pub struct Manager {
+    paths: Paths,
+    inner: Mutex<Inner>,
+    /// アプリごとに、起動・停止・再起動を1つずつ行うための鍵。
+    operations: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+#[derive(Default)]
+struct Inner {
+    records: Records,
+    /// `Record::Running` のものだけを持つ。
+    handles: HashMap<String, Arc<ProcessHandle>>,
+}
+
+impl Manager {
+    /// 前の常駐プロセスの記録を読み、動き続けているアプリの管理を引き継ぐ。
+    pub fn load(paths: Paths) -> io::Result<Self> {
+        let mut inner = Inner {
+            records: state::load(&paths.state_file())?,
+            ..Default::default()
+        };
+        for (id, record) in &mut inner.records {
+            let Record::Running {
+                name, pid, created, ..
+            } = record
+            else {
+                continue;
+            };
+            let same = ProcessHandle::open(*pid)
+                .ok()
+                .filter(|process| process.created().ok() == Some(*created));
+            match same {
+                Some(process) => {
+                    inner.handles.insert(id.clone(), Arc::new(process));
+                }
+                None => {
+                    *record = Record::Exited {
+                        name: std::mem::take(name),
+                        exit_code: None,
+                        exited_at: None,
+                        reason: StopReason::Unknown,
+                    }
+                }
+            }
+        }
+        let manager = Self {
+            paths,
+            inner: Mutex::new(inner),
+            operations: Mutex::default(),
+        };
+        drop(manager.refreshed());
+        Ok(manager)
+    }
+
+    pub fn status(&self, id: &str) -> Result<AppStatus, AppError> {
+        if let Some(record) = self.refreshed().records.get(id) {
+            return Ok(self.describe(id, record));
+        }
+        let config = config::find(&self.paths.apps_file(), id)?;
+        Ok(AppStatus {
+            name: config.name.unwrap_or_else(|| id.to_owned()),
+            ..self.blank_status(id)
+        })
+    }
+
+    pub async fn start(&self, id: &str) -> Result<AppStatus, AppError> {
+        let operation = self.operation(id);
+        let _guard = operation.lock().await;
+        self.launch(id).await
+    }
+
+    pub async fn stop(&self, id: &str, force: bool) -> Result<AppStatus, AppError> {
+        if force {
+            // 正常終了を待っている間でも割り込めるよう、鍵を取らない。
+            return self.kill(id).await;
+        }
+        let operation = self.operation(id);
+        let _guard = operation.lock().await;
+        self.ask_to_exit(id).await
+    }
+
+    pub async fn restart(&self, id: &str) -> Result<AppStatus, AppError> {
+        let operation = self.operation(id);
+        let _guard = operation.lock().await;
+        // 設定の誤りで起動できないのに、動いているアプリを止めてしまわないようにする。
+        config::find(&self.paths.apps_file(), id)?.command()?;
+        self.ask_to_exit(id).await?;
+        self.launch(id).await
+    }
+
+    /// 実行中のJavaプロセスに、管理対象かどうかを付けて返す。
+    pub async fn list(&self) -> io::Result<ProcessList> {
+        // 調べている間も、他の接続に応答できるようにする。
+        let mut list = tokio::task::spawn_blocking(java::list)
+            .await
+            .map_err(io::Error::other)??;
+        let inner = self.refreshed();
+        for process in &mut list.processes {
+            process.app_id = inner.managed_id(process.pid);
+            process.managed = process.app_id.is_some();
+        }
+        Ok(list)
+    }
+
+    /// 管理対象ではないJavaを強制終了する。PIDの再利用で別のプロセスを止めないよう、
+    /// 利用者が確認した起動時刻と照合し、確認したハンドルのまま止める。
+    pub async fn stop_external(
+        &self,
+        pid: u32,
+        started_at: DateTime<Utc>,
+    ) -> Result<StoppedProcess, AppError> {
+        if let Some(id) = self.refreshed().managed_id(pid) {
+            return Err(AppError::new(
+                "managed_process",
+                format!("PID {pid} は管理対象です。`java-manager stop {id}` で停止してください"),
+            ));
+        }
+        let failed = |e: io::Error| match e.kind() {
+            io::ErrorKind::PermissionDenied => AppError::new(
+                "access_denied",
+                format!("PID {pid} を停止する権限がありません"),
+            ),
+            _ => AppError::new("stop_failed", format!("PID {pid} を停止できません: {e}")),
+        };
+        let gone = || {
+            AppError::new(
+                "process_not_found",
+                format!("PID {pid} の、確認したJavaプロセスはもうありません"),
+            )
+        };
+        let process = ProcessHandle::open(pid).map_err(|e| match e.kind() {
+            io::ErrorKind::PermissionDenied => failed(e),
+            _ => gone(),
+        })?;
+        let same = process.started_at().map_err(failed)?.timestamp() == started_at.timestamp();
+        if !same || process.exit().map_err(failed)?.is_some() || !java::is_java(pid) {
+            return Err(gone());
+        }
+        process.terminate().map_err(failed)?;
+        match process.wait(KILL_TIMEOUT).await.map_err(failed)? {
+            Some(_) => Ok(StoppedProcess { stopped: true, pid }),
+            None => Err(failed(io::ErrorKind::TimedOut.into())),
+        }
+    }
+
+    async fn launch(&self, id: &str) -> Result<AppStatus, AppError> {
+        if let Some(process) = self.refreshed().handles.get(id) {
+            return Err(AppError::new(
+                "already_running",
+                format!("アプリ「{id}」は既に実行中です（PID {}）", process.pid),
+            ));
+        }
+        let config = config::find(&self.paths.apps_file(), id)?;
+        let mut command = config.command()?;
+        let failed = |message: String| {
+            let message = format!("アプリ「{id}」を起動できません: {message}");
+            AppError::new("app_start_failed", message)
+        };
+        let (stdout, stderr) = self.paths.logs(id);
+        if let Some(folder) = stdout.parent() {
+            fs::create_dir_all(folder).map_err(|e| failed(e.to_string()))?;
+        }
+        let open =
+            |path| File::create(path).map_err(|e| failed(format!("出力を保存できません: {e}")));
+        // 専用の隠しコンソールを持たせ、停止のときにそこへCtrl+Cを送る。
+        let child = command
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(open(&stdout)?)
+            .stderr(open(&stderr)?)
+            .spawn()
+            .map_err(|e| failed(e.to_string()))?;
+        let process = Arc::new(ProcessHandle::new(child.id(), OwnedHandle::from(child)));
+
+        let name = config.name.unwrap_or_else(|| id.to_owned());
+        if let Err(e) = self.remember(id, name, &process) {
+            // 記録できないと、常駐プロセスが入れ替わったときに管理を引き継げない。
+            let _ = process.terminate_tree();
+            return Err(failed(format!("状態を保存できません: {e}")));
+        }
+
+        let _ = process.wait(STARTUP_WINDOW).await;
+        let status = self.status(id)?;
+        if status.state == AppState::Failed {
+            let code = status.exit_code.unwrap_or_default();
+            let mut message = format!("すぐに終了しました（終了コード {}）", code.cast_signed());
+            for file in [&stderr, &stdout] {
+                let text = output::tail(file, FAILURE_LINES);
+                if !text.is_empty() {
+                    message.push_str(&format!("\n--- {}\n{text}", file.display()));
+                }
+            }
+            return Err(failed(message));
+        }
+        Ok(status)
+    }
+
+    fn remember(&self, id: &str, name: String, process: &Arc<ProcessHandle>) -> io::Result<()> {
+        let record = Record::Running {
+            name,
+            pid: process.pid,
+            created: process.created()?,
+            stop_requested: None,
+        };
+        let mut inner = self.lock();
+        let previous = inner.records.insert(id.to_owned(), record);
+        if let Err(e) = state::save(&self.paths.state_file(), &inner.records) {
+            match previous {
+                Some(previous) => inner.records.insert(id.to_owned(), previous),
+                None => inner.records.remove(id),
+            };
+            return Err(e);
+        }
+        inner.handles.insert(id.to_owned(), process.clone());
+        Ok(())
+    }
+
+    async fn ask_to_exit(&self, id: &str) -> Result<AppStatus, AppError> {
+        let Some(process) = self.begin_stop(id, StopReason::Requested) else {
+            return self.status(id);
+        };
+        let failed = |e: io::Error| {
+            AppError::new(
+                "stop_failed",
+                format!("アプリ「{id}」に終了を頼めません: {e}。`--force` で強制終了できます"),
+            )
+        };
+        if let Err(e) = send_ctrl_c(process.pid).await
+            && process.exit().map_err(failed)?.is_none()
+        {
+            return Err(failed(e));
+        }
+        match process.wait(GRACEFUL_TIMEOUT).await.map_err(failed)? {
+            Some(_) => self.status(id),
+            None => Err(AppError::new(
+                "stop_timeout",
+                format!(
+                    "アプリ「{id}」（PID {}）は{}秒待っても終了しません。まだ動いています。`java-manager stop {id} --force` で強制終了できます",
+                    process.pid,
+                    GRACEFUL_TIMEOUT.as_secs()
+                ),
+            )),
+        }
+    }
+
+    async fn kill(&self, id: &str) -> Result<AppStatus, AppError> {
+        let Some(process) = self.begin_stop(id, StopReason::Forced) else {
+            return self.status(id);
+        };
+        let failed = |e: io::Error| {
+            AppError::new(
+                "stop_failed",
+                format!("アプリ「{id}」を強制終了できません: {e}"),
+            )
+        };
+        process.terminate_tree().map_err(failed)?;
+        match process.wait(KILL_TIMEOUT).await.map_err(failed)? {
+            Some(_) => self.status(id),
+            None => Err(failed(io::ErrorKind::TimedOut.into())),
+        }
+    }
+
+    /// 停止を頼んだことを記録し、対象のハンドルを返す。動いていなければ `None`。
+    fn begin_stop(&self, id: &str, reason: StopReason) -> Option<Arc<ProcessHandle>> {
+        let mut inner = self.refreshed();
+        let process = inner.handles.get(id)?.clone();
+        if let Some(Record::Running { stop_requested, .. }) = inner.records.get_mut(id) {
+            *stop_requested = Some(reason);
+        }
+        // 保存できなくても停止は続ける。失われるのは、終了した理由の区別だけ。
+        let _ = state::save(&self.paths.state_file(), &inner.records);
+        Some(process)
+    }
+
+    /// 終了したアプリの記録を更新してから返す。
+    fn refreshed(&self) -> MutexGuard<'_, Inner> {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        let before = inner.handles.len();
+        inner.handles.retain(|id, process| {
+            let Ok(Some(exit)) = process.exit() else {
+                return true;
+            };
+            if let Some(record) = inner.records.get_mut(id)
+                && let Record::Running {
+                    name,
+                    stop_requested,
+                    ..
+                } = record
+            {
+                *record = Record::Exited {
+                    name: std::mem::take(name),
+                    exit_code: Some(exit.code),
+                    exited_at: exit.at,
+                    reason: stop_requested.unwrap_or(StopReason::Exited),
+                };
+            }
+            false
+        });
+        if inner.handles.len() != before {
+            // 保存できなくても、動いている間の答えは正しい。
+            let _ = state::save(&self.paths.state_file(), &inner.records);
+        }
+        guard
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn operation(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut operations = self
+            .operations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        operations.entry(id.to_owned()).or_default().clone()
+    }
+
+    fn blank_status(&self, id: &str) -> AppStatus {
+        let (stdout, stderr) = self.paths.logs(id);
+        AppStatus {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            state: AppState::Stopped,
+            pid: None,
+            started_at: None,
+            exit_code: None,
+            exited_at: None,
+            stop_reason: None,
+            stdout_log: stdout.to_string_lossy().into_owned(),
+            stderr_log: stderr.to_string_lossy().into_owned(),
+        }
+    }
+
+    fn describe(&self, id: &str, record: &Record) -> AppStatus {
+        let blank = self.blank_status(id);
+        match record.clone() {
+            Record::Running {
+                name, pid, created, ..
+            } => AppStatus {
+                name,
+                state: AppState::Running,
+                pid: Some(pid),
+                started_at: crate::process::to_datetime(created),
+                ..blank
+            },
+            Record::Exited {
+                name,
+                exit_code,
+                exited_at,
+                reason,
+            } => AppStatus {
+                name,
+                state: match (reason, exit_code) {
+                    (StopReason::Exited, Some(code)) if code != 0 => AppState::Failed,
+                    _ => AppState::Stopped,
+                },
+                exit_code,
+                exited_at,
+                stop_reason: Some(reason),
+                ..blank
+            },
+        }
+    }
+}
+
+impl Inner {
+    fn managed_id(&self, pid: u32) -> Option<String> {
+        self.handles
+            .iter()
+            .find(|(_, process)| process.pid == pid)
+            .map(|(id, _)| id.clone())
+    }
+}
+
+/// コンソールの切り替えは呼び出したプロセス全体に影響するため、補助プロセスに任せる。
+async fn send_ctrl_c(pid: u32) -> io::Result<()> {
+    let helper = Command::new(env::current_exe()?)
+        .args([SEND_CTRL_C_ARG, &pid.to_string()])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let helper = ProcessHandle::new(helper.id(), OwnedHandle::from(helper));
+    match helper.wait(HELPER_TIMEOUT).await? {
+        Some(exit) if exit.code == 0 => Ok(()),
+        Some(exit) => Err(io::Error::from_raw_os_error(exit.code.cast_signed())),
+        None => {
+            helper.terminate()?;
+            Err(io::ErrorKind::TimedOut.into())
+        }
+    }
+}

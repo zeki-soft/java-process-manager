@@ -1,15 +1,39 @@
 //! 名前付きパイプ上でやり取りするメッセージ。1接続につき、JSON 1行の要求と応答を1回ずつ送る。
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "method",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Method {
     Ping,
     /// 実行中のJavaプロセスを調べる。
     List,
+    /// 登録したアプリを操作する。
+    Start {
+        id: String,
+    },
+    Stop {
+        id: String,
+        force: bool,
+    },
+    Restart {
+        id: String,
+    },
+    Status {
+        id: String,
+    },
+    /// 管理対象ではないJavaを強制終了する。起動時刻は、確認した相手と同じかの照合に使う。
+    StopExternal {
+        pid: u32,
+        started_at: DateTime<Utc>,
+    },
     /// 更新前の常駐プロセスも止められるよう、バージョンが違っても受け付ける。
     Shutdown,
 }
@@ -17,6 +41,7 @@ pub enum Method {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Request {
     pub protocol: u32,
+    #[serde(flatten)]
     pub method: Method,
 }
 

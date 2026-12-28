@@ -4,7 +4,7 @@ use std::{
     env, io,
     os::windows::{
         ffi::OsStrExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        io::{FromRawHandle, OwnedHandle},
     },
     path::{Path, PathBuf},
     ptr,
@@ -13,16 +13,16 @@ use std::{
 
 use tokio::time::{Instant, sleep};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, WAIT_TIMEOUT},
+    Foundation::CloseHandle,
     System::Threading::{
         CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CreateProcessW, DETACHED_PROCESS,
-        GetExitCodeProcess, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
-        WaitForSingleObject,
+        PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
     },
 };
 
 use crate::{
     client::{Client, ClientError},
+    process::ProcessHandle,
     protocol::DaemonInfo,
 };
 
@@ -43,7 +43,7 @@ pub async fn ensure_running(client: &Client) -> Result<DaemonInfo, ClientError> 
     let deadline = Instant::now() + START_TIMEOUT;
     let mut spawned = spawn_daemon()?;
     loop {
-        let exit_code = spawned.exit_code()?;
+        let exit_code = spawned.exit()?.map(|exit| exit.code);
         match client.ping().await {
             Ok(info) if info.pid == spawned.pid || exit_code.is_some() => return Ok(info),
             Ok(_) | Err(ClientError::NotRunning) if Instant::now() >= deadline => {
@@ -87,30 +87,7 @@ pub async fn stop(client: &Client) -> Result<Option<DaemonInfo>, ClientError> {
     Ok(Some(info))
 }
 
-struct Spawned {
-    pid: u32,
-    process: OwnedHandle,
-}
-
-impl Spawned {
-    /// 終了していれば終了コードを返す。
-    fn exit_code(&self) -> io::Result<Option<u32>> {
-        let handle = self.process.as_raw_handle();
-        let mut code = 0;
-        // SAFETY: ハンドルはselfが所有しており有効。
-        unsafe {
-            if WaitForSingleObject(handle, 0) == WAIT_TIMEOUT {
-                return Ok(None);
-            }
-            if GetExitCodeProcess(handle, &mut code) == 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        Ok(Some(code))
-    }
-}
-
-fn spawn_daemon() -> Result<Spawned, ClientError> {
+fn spawn_daemon() -> Result<ProcessHandle, ClientError> {
     let exe = env::current_exe()?.with_file_name(DAEMON_EXE);
     if !exe.is_file() {
         return Err(ClientError::DaemonNotFound(exe));
@@ -127,7 +104,7 @@ fn spawn_daemon() -> Result<Spawned, ClientError> {
 
 /// `std::process::Command` はハンドルを継承させるため使わない。継承すると、CLIの出力を
 /// 取り込む側が、常駐プロセスの終了まで待たされる。
-fn create_process(exe: &Path, flags: PROCESS_CREATION_FLAGS) -> io::Result<Spawned> {
+fn create_process(exe: &Path, flags: PROCESS_CREATION_FLAGS) -> io::Result<ProcessHandle> {
     let application = wide(exe);
     let mut command_line = wide(Path::new(&format!("\"{}\"", exe.display())));
     // 呼び出し元のフォルダ（ワークツリーなど）を占有して削除できなくしないよう、移しておく。
@@ -158,10 +135,10 @@ fn create_process(exe: &Path, flags: PROCESS_CREATION_FLAGS) -> io::Result<Spawn
     // SAFETY: 成功時の2つのハンドルは有効。hThreadは閉じ、hProcessの所有権は移す。
     unsafe {
         CloseHandle(process.hThread);
-        Ok(Spawned {
-            pid: process.dwProcessId,
-            process: OwnedHandle::from_raw_handle(process.hProcess),
-        })
+        Ok(ProcessHandle::new(
+            process.dwProcessId,
+            OwnedHandle::from_raw_handle(process.hProcess),
+        ))
     }
 }
 

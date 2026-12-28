@@ -1,6 +1,6 @@
 //! 常駐プロセスの待ち受け処理。
 
-use std::{io, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 use serde::Serialize;
 use tokio::{
@@ -11,8 +11,9 @@ use tokio::{
 };
 
 use crate::{
+    apps::{AppError, Manager},
     client::{Client, ClientError},
-    java,
+    paths::Paths,
     pipe::create_server,
     protocol::{DaemonInfo, Method, PROTOCOL_VERSION, Request, Response},
 };
@@ -30,10 +31,12 @@ pub enum ServeOutcome {
     AlreadyRunning,
 }
 
-pub async fn serve(pipe_name: &str) -> io::Result<ServeOutcome> {
+pub async fn serve(pipe_name: &str, paths: Paths) -> io::Result<ServeOutcome> {
     let Some(mut server) = claim(pipe_name).await? else {
         return Ok(ServeOutcome::AlreadyRunning);
     };
+    // 前の常駐プロセスが確実に終わってから記録を読む。
+    let manager = Arc::new(Manager::load(paths)?);
     let (stop, mut stopped) = mpsc::channel(1);
     loop {
         tokio::select! {
@@ -43,9 +46,9 @@ pub async fn serve(pipe_name: &str) -> io::Result<ServeOutcome> {
                 let connection = std::mem::replace(&mut server, next);
                 // 接続直後に切断された場合はエラーになるが、待ち受けは続ける。
                 if connected.is_ok() {
-                    let stop = stop.clone();
+                    let (stop, manager) = (stop.clone(), manager.clone());
                     tokio::spawn(async move {
-                        if handle(connection).await {
+                        if handle(connection, &manager).await {
                             let _ = stop.send(()).await;
                         }
                     });
@@ -81,7 +84,7 @@ async fn claim(pipe_name: &str) -> io::Result<Option<NamedPipeServer>> {
 }
 
 /// 1つの要求に応答する。停止要求なら `true` を返す。
-async fn handle(pipe: NamedPipeServer) -> bool {
+async fn handle(pipe: NamedPipeServer, manager: &Manager) -> bool {
     let mut pipe = BufReader::new(pipe);
     let mut line = Vec::new();
     let mut limited = (&mut pipe).take(MAX_REQUEST_BYTES);
@@ -90,7 +93,7 @@ async fn handle(pipe: NamedPipeServer) -> bool {
         return false;
     }
 
-    let (mut reply, stop) = respond(&line).await;
+    let (mut reply, stop) = respond(manager, &line).await;
     reply.push(b'\n');
     if timeout(REQUEST_TIMEOUT, pipe.write_all(&reply))
         .await
@@ -106,7 +109,7 @@ async fn handle(pipe: NamedPipeServer) -> bool {
     stop
 }
 
-async fn respond(line: &[u8]) -> (Vec<u8>, bool) {
+async fn respond(manager: &Manager, line: &[u8]) -> (Vec<u8>, bool) {
     let request = match serde_json::from_slice::<Request>(line) {
         Ok(request) => request,
         Err(e) => {
@@ -128,14 +131,26 @@ async fn respond(line: &[u8]) -> (Vec<u8>, bool) {
     }
     let reply = match request.method {
         Method::Ping | Method::Shutdown => success(DaemonInfo::current()),
-        // 調べている間も、他の接続に応答できるようにする。
-        Method::List => match tokio::task::spawn_blocking(java::list).await {
-            Ok(Ok(list)) => success(list),
-            Ok(Err(e)) => failure("list_failed", format!("プロセスを調べられません: {e}")),
+        Method::List => match manager.list().await {
+            Ok(list) => success(list),
             Err(e) => failure("list_failed", format!("プロセスを調べられません: {e}")),
         },
+        Method::Start { id } => reply(manager.start(&id).await),
+        Method::Stop { id, force } => reply(manager.stop(&id, force).await),
+        Method::Restart { id } => reply(manager.restart(&id).await),
+        Method::Status { id } => reply(manager.status(&id)),
+        Method::StopExternal { pid, started_at } => {
+            reply(manager.stop_external(pid, started_at).await)
+        }
     };
     (reply, false)
+}
+
+fn reply<T: Serialize>(result: Result<T, AppError>) -> Vec<u8> {
+    match result {
+        Ok(value) => success(value),
+        Err(e) => failure(e.code, e.message),
+    }
 }
 
 fn success<T: Serialize>(value: T) -> Vec<u8> {

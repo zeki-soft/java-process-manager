@@ -1,8 +1,11 @@
 //! GUI・CLI・常駐プロセスが共有する管理機能。
 
+pub mod apps;
 pub mod client;
 pub mod java;
 pub mod launch;
+pub mod paths;
 pub mod pipe;
+pub mod process;
 pub mod protocol;
 pub mod server;

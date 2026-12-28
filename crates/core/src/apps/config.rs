@@ -1,0 +1,234 @@
+//! アプリの登録（`apps.json`）。
+
+use std::{
+    collections::BTreeMap,
+    env, fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::AppError;
+use crate::{paths::HOME_ENV, pipe::PIPE_ENV};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppConfig {
+    pub id: String,
+    pub name: Option<String>,
+    /// JDKまたはJREのフォルダ。省略時は `JAVA_HOME`、PATHの順に探す。
+    jdk: Option<PathBuf>,
+    jar: Option<PathBuf>,
+    #[serde(default)]
+    classpath: Vec<String>,
+    main_class: Option<String>,
+    #[serde(default)]
+    jvm_options: Vec<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    working_directory: PathBuf,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+}
+
+impl AppConfig {
+    /// 起動コマンドを組み立てる。すぐに分かる誤りは、起動する前に知らせる。
+    pub fn command(&self) -> Result<Command, AppError> {
+        let invalid = |message: String| invalid(format!("アプリ「{}」: {message}", self.id));
+        let directory = &self.working_directory;
+        if !directory.is_absolute() || !directory.is_dir() {
+            return Err(invalid(format!(
+                "workingDirectoryは、既にあるフォルダの絶対パスにしてください: {}",
+                directory.display()
+            )));
+        }
+        let java = match &self.jdk {
+            Some(jdk) => jdk.join("bin").join("java.exe"),
+            None => find_java()
+                .ok_or_else(|| invalid("Javaが見つかりません。jdkを指定してください".to_owned()))?,
+        };
+        if !java.is_absolute() || !java.is_file() {
+            return Err(invalid(format!(
+                "Javaが見つかりません（jdkは絶対パスで指定してください）: {}",
+                java.display()
+            )));
+        }
+
+        let mut command = Command::new(java);
+        command
+            .args(&self.jvm_options)
+            .current_dir(directory)
+            // 常駐プロセス自身の設定は、アプリに引き継がない。
+            .env_remove(PIPE_ENV)
+            .env_remove(HOME_ENV)
+            .envs(&self.env);
+        match (&self.jar, &self.main_class) {
+            (Some(jar), None) if self.classpath.is_empty() => {
+                let path = directory.join(jar);
+                if !path.is_file() {
+                    return Err(invalid(format!("jarが見つかりません: {}", path.display())));
+                }
+                command.arg("-jar").arg(jar);
+            }
+            (None, Some(main_class)) if !self.classpath.is_empty() => {
+                command
+                    .arg("-cp")
+                    .arg(self.classpath.join(";"))
+                    .arg(main_class);
+            }
+            _ => {
+                return Err(invalid(
+                    "jarだけ、またはclasspathとmainClassの両方を指定してください".to_owned(),
+                ));
+            }
+        }
+        command.args(&self.args);
+        Ok(command)
+    }
+}
+
+/// `id` の登録を読む。他のアプリの登録に誤りがあっても影響しない。
+pub fn find(file: &Path, id: &str) -> Result<AppConfig, AppError> {
+    let entries = read(file)?;
+    let id_of = |entry: &Value| entry["id"].as_str().map(str::to_owned);
+    // 出力のファイル名に使うため、大文字と小文字だけが違うIDも重複とみなす。
+    let mut matches = entries
+        .iter()
+        .filter(|entry| id_of(entry).is_some_and(|other| other.eq_ignore_ascii_case(id)));
+    let entry = matches.next().filter(|entry| entry["id"] == id);
+    let Some(entry) = entry else {
+        let known: Vec<String> = entries.iter().filter_map(id_of).collect();
+        let known = if known.is_empty() {
+            "登録はまだありません".to_owned()
+        } else {
+            format!("登録済み: {}", known.join(", "))
+        };
+        return Err(AppError::new(
+            "app_not_found",
+            format!(
+                "アプリ「{id}」は{}に登録されていません（{known}）",
+                file.display()
+            ),
+        ));
+    };
+    if matches.next().is_some() {
+        return Err(invalid(format!("アプリ「{id}」が重複して登録されています")));
+    }
+    if !is_valid_id(id) {
+        return Err(invalid(format!(
+            "アプリ「{id}」: idは半角英数字と「-」「_」「.」の64文字以内にし、英数字で始めてください"
+        )));
+    }
+    AppConfig::deserialize(entry).map_err(|e| invalid(format!("アプリ「{id}」: {e}")))
+}
+
+fn read(file: &Path) -> Result<Vec<Value>, AppError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct File {
+        #[serde(rename = "$schema")]
+        _schema: Option<String>,
+        apps: Vec<Value>,
+    }
+    let text = match fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(invalid(format!("{}を読めません: {e}", file.display()))),
+    };
+    // メモ帳などが付けるBOMを取り除く。
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let parsed: File = serde_json::from_str(text)
+        .map_err(|e| invalid(format!("{}の書き方に誤りがあります: {e}", file.display())))?;
+    Ok(parsed.apps)
+}
+
+fn invalid(message: String) -> AppError {
+    AppError::new("config_invalid", message)
+}
+
+pub fn is_valid_id(id: &str) -> bool {
+    id.len() <= 64
+        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+fn find_java() -> Option<PathBuf> {
+    let home = env::var_os("JAVA_HOME").map(|home| PathBuf::from(home).join("bin"));
+    let path = env::var_os("PATH").unwrap_or_default();
+    home.into_iter()
+        .chain(env::split_paths(&path))
+        // Oracleの中継用java.exeは、本体を別のプロセスとして起動するため管理できない。
+        .filter(|folder| {
+            let folder = folder.to_string_lossy().to_ascii_lowercase();
+            !folder.contains(r"\oracle\java\java")
+        })
+        .map(|folder| folder.join("java.exe"))
+        .find(|java| java.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn config(value: Value) -> AppConfig {
+        AppConfig::deserialize(value).unwrap()
+    }
+
+    fn jdk() -> PathBuf {
+        let folder = env::temp_dir().join(format!("java-manager-config-{}", std::process::id()));
+        fs::create_dir_all(folder.join("bin")).unwrap();
+        fs::write(folder.join("bin/java.exe"), "").unwrap();
+        fs::write(folder.join("app.jar"), "").unwrap();
+        folder
+    }
+
+    #[test]
+    fn builds_jar_and_classpath_commands() {
+        let jdk = jdk();
+        let args = |app: &AppConfig| -> Vec<String> {
+            let command = app.command().unwrap();
+            assert_eq!(command.get_current_dir(), Some(jdk.as_path()));
+            let args = command.get_args();
+            args.map(|arg| arg.to_string_lossy().into_owned()).collect()
+        };
+        let jar = config(json!({ "id": "a", "jdk": jdk, "jar": "app.jar",
+            "jvmOptions": ["-Xmx1g"], "args": ["--port", "80"], "workingDirectory": jdk }));
+        assert_eq!(args(&jar), ["-Xmx1g", "-jar", "app.jar", "--port", "80"]);
+        let classes = config(
+            json!({ "id": "a", "jdk": jdk, "classpath": ["classes", "lib/*"],
+            "mainClass": "com.example.Main", "workingDirectory": jdk }),
+        );
+        assert_eq!(args(&classes), ["-cp", "classes;lib/*", "com.example.Main"]);
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_relative_settings() {
+        let jdk = jdk();
+        for value in [
+            json!({ "id": "a", "jdk": jdk, "workingDirectory": jdk }),
+            json!({ "id": "a", "jdk": jdk, "jar": "app.jar", "mainClass": "M", "workingDirectory": jdk }),
+            json!({ "id": "a", "jdk": jdk, "mainClass": "M", "workingDirectory": jdk }),
+            json!({ "id": "a", "jdk": jdk, "jar": "app.jar", "workingDirectory": "work" }),
+            json!({ "id": "a", "jdk": "jdk", "jar": "app.jar", "workingDirectory": jdk }),
+        ] {
+            let error = config(value.clone()).command().unwrap_err();
+            assert_eq!(error.code, "config_invalid", "{value}");
+        }
+    }
+
+    #[test]
+    fn rejects_unsafe_and_duplicate_ids() {
+        assert!(is_valid_id("my-app_1.0"));
+        for id in ["", "../x", "a b", ".a", "a/b", &"x".repeat(65)] {
+            assert!(!is_valid_id(id), "{id}");
+        }
+        let file = env::temp_dir().join(format!("java-manager-dup-{}.json", std::process::id()));
+        fs::write(&file, r#"{"apps":[{"id":"app"},{"id":"APP"}]}"#).unwrap();
+        assert_eq!(find(&file, "app").unwrap_err().code, "config_invalid");
+    }
+}

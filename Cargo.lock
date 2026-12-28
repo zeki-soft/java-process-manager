@@ -1548,6 +1548,7 @@ dependencies = [
  "chrono",
  "clap",
  "java-manager-core",
+ "serde",
  "serde_json",
  "tokio",
  "unicode-width",

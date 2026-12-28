@@ -2,7 +2,7 @@
 
 Windows上のJavaアプリを、GUIとCLIの両方から管理するためのデスクトップアプリです。
 
-現在は、CLIで実行中のJavaプロセスを一覧にできます。GUIは常駐プロセスへの接続状態だけを表示します。GUIでの一覧と、Javaアプリの起動・停止は、今後追加します。
+現在は、CLIで実行中のJavaプロセスの一覧表示と、登録したJavaアプリの起動・停止・再起動ができます。GUIは常駐プロセスへの接続状態だけを表示します。GUIでの一覧と操作は、今後追加します。
 
 ## しくみ
 
@@ -13,8 +13,9 @@ CLI  (java-manager.exe) ─────────┘
 ```
 
 - 管理の状態は、常駐プロセスだけが持ちます。GUIとCLIは常に同じ状態を見ます。
-- 常駐プロセスは、GUIの起動時やCLIの`ping`・`list`実行時に自動で起動します。1ユーザーにつき1つだけ動きます。
+- 常駐プロセスは、GUIの起動時やCLIの実行時に自動で起動します（`daemon stop`を除く）。1ユーザーにつき1つだけ動きます。
 - GUIを閉じても、常駐プロセスは動き続けます。
+- 起動したJavaアプリは、GUIや常駐プロセスが止まっても動き続けます。次に起動した常駐プロセスが、管理を引き継ぎます。
 - 接続できるのは、同じPCの同じユーザーだけです。ネットワークのポートは開きません。
 
 ## 必要なもの
@@ -52,9 +53,13 @@ cd ../..
 
 ```powershell
 ./target/release/java-manager.exe ping          # 接続を確認する（動いていなければ起動する）
-./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":2,"version":"0.1.0"}
+./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":3,"version":"0.1.0"}
 ./target/release/java-manager.exe list          # 実行中のJavaプロセスを一覧にする
 ./target/release/java-manager.exe list --json
+./target/release/java-manager.exe start my-app   # 登録したアプリを起動する
+./target/release/java-manager.exe status my-app
+./target/release/java-manager.exe restart my-app
+./target/release/java-manager.exe stop my-app
 ./target/release/java-manager.exe daemon stop   # 常駐プロセスを停止する
 ```
 
@@ -82,7 +87,8 @@ cd ../..
       "javaVersion": "25.0.4.0",
       "workingDirectory": "C:\\work\\app",
       "ports": [8080],
-      "managed": false
+      "managed": true,
+      "appId": "my-app"
     }
   ],
   "unreadableCount": 130
@@ -91,13 +97,64 @@ cd ../..
 
 - 取得できない値は`null`（表では「不明」）です。管理者として動いているJavaなどで起こります。
 - `ports`は、待ち受け中のTCPポートです。
-- `managed`は、このツールから起動したものかどうかです。起動機能がまだないため、今は常に`false`です。
+- `managed`は、このツールから起動したものかどうかです。`true`のときは、`appId`にアプリIDが入ります。
 - `unreadableCount`は、権限不足などでJavaかどうか確認できなかったプロセスの数です。Windows自身のプロセスも含むので、0でなくても異常ではありません。
 - `command`では、`password`、`secret`、`token`、`api-key`などの名前が付いた値を`***`に伏せます。**名前から秘密情報と分からない値は、そのまま表示されます。**
 
+## Javaアプリの登録と操作
+
+`%APPDATA%\java-manager\apps.json`を作り、アプリを登録します。書き換えた内容は、次の起動から使われます。
+
+```json
+{
+  "apps": [
+    {
+      "id": "my-app",
+      "name": "受注API",
+      "jdk": "C:\\Program Files\\Java\\jdk-23",
+      "jar": "build/libs/app.jar",
+      "jvmOptions": ["-Xmx512m"],
+      "args": ["--server.port=8080"],
+      "workingDirectory": "C:\\work\\my-app",
+      "env": { "SPRING_PROFILES_ACTIVE": "dev" }
+    }
+  ]
+}
+```
+
+| 項目 | 必須 | 内容 |
+|---|---|---|
+| `id` | ○ | コマンドで使う名前。半角英数字と`-` `_` `.`で64文字以内 |
+| `workingDirectory` | ○ | 作業フォルダの絶対パス |
+| `jar` | どちらか | jarのパス。相対パスは作業フォルダが基準 |
+| `classpath`と`mainClass` | どちらか | `["classes", "lib/*"]`と`"com.example.Main"`のように指定 |
+| `name` | | 表示名 |
+| `jdk` | | JDKのフォルダ。省略すると`JAVA_HOME`、PATHの順に探す |
+| `jvmOptions`、`args`、`env` | | JVMオプション、アプリの引数、環境変数 |
+
+**`apps.json`は暗号化されません。** パスワードなどの秘密情報は、まだ書かないでください。
+
+### 起動と停止
+
+- **`start`**: 起動から2秒間見守ります。その間に失敗すると、終了コードと出力の末尾を示します。
+- **`stop`**: アプリに正常終了を頼み（Ctrl+Cと同じ）、10秒待ちます。終わらなければエラーになり、アプリは動き続けます。
+- **`stop --force`**: 終了処理をさせず、子プロセスごと強制終了します。
+- **`restart`**: `stop`と同じように止めてから起動します。止まらなければ、起動せずにエラーになります。
+
+`status --json`の`state`は、`running`（実行中）、`stopped`（停止）、`failed`（頼んでいないのに0以外で終了）のどれかです。出力は`%LOCALAPPDATA%\java-manager\logs`に保存し、起動のたびに上書きします。
+
+### このツールで起動していないJavaを止める
+
+```powershell
+./target/release/java-manager.exe stop --pid 5616         # 対象を表示し、確認してから強制終了する
+./target/release/java-manager.exe stop --pid 5616 --yes   # 確認を省く
+```
+
+終了処理は動かず、子プロセスは残ります。PIDの使い回しで別のプロセスを止めないよう、起動時刻も照合します。
+
 ## テスト
 
-CLIのテストは本物のJavaを起動するため、JDK 11以降が必要です。`JAVA_HOME`かPATHで見つかるようにしてください。
+CLIのテストは本物のJavaを起動するため、JDK 11以降と、その場所を示す環境変数`JAVA_HOME`が必要です。
 
 
 ```powershell
@@ -110,7 +167,7 @@ npm test --prefix apps/desktop              # 画面
 
 | 場所 | 内容 |
 |---|---|
-| `crates/core` | 通信、常駐プロセスの起動・停止、Javaプロセスの検出など、共通の管理機能 |
+| `crates/core` | 通信、常駐プロセスの起動・停止、Javaプロセスの検出、アプリの操作など、共通の管理機能 |
 | `crates/daemon` | 常駐プロセス |
 | `crates/cli` | CLI |
 | `apps/desktop` | GUI（React + TypeScript）。Rust側は`src-tauri` |
@@ -120,4 +177,6 @@ npm test --prefix apps/desktop              # 画面
 - **ビルド時に「failed to remove file ... java-managerd.exe」と出る**: 常駐プロセスが実行ファイルを使用中です。`java-manager.exe daemon stop`で停止してから、ビルドし直してください。
 - **更新しても古いバージョンが表示される、「バージョンが合いません」と出る**: 更新前の常駐プロセスが動いています。同じように停止してから、GUIの「再接続」を押してください。
 - **「接続する権限がありません」と出る**: 管理者として起動した常駐プロセスが残っています。管理者のターミナルで`java-manager.exe daemon stop`を実行してください。
-- **開発用とリリース用を同時に動かしたい**: 環境変数`JAVA_MANAGER_PIPE`に`\\.\pipe\java-manager-dev`のような別の名前を指定すると、常駐プロセスを分けられます。
+- **`stop`しても終わらない**: 終了処理が長いか、JVMオプションの`-Xrs`でCtrl+Cを無視している可能性があります。必要なら`--force`を使ってください。
+- **アプリに古い環境変数が渡る**: アプリは、常駐プロセスが起動したときの環境変数を引き継ぎます。`daemon stop`のあとにもう一度操作すると、新しい環境変数になります。
+- **開発用とリリース用を同時に動かしたい**: 環境変数を**2つとも**指定して分けてください。`JAVA_MANAGER_PIPE`には`\\.\pipe\java-manager-dev`のような別の名前を、`JAVA_MANAGER_HOME`には設定と状態を置く別のフォルダを指定します。

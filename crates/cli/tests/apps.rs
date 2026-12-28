@@ -1,0 +1,369 @@
+//! 本物のJavaを登録し、起動・停止・再起動を確かめる。JDK 11以降が必要。
+
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
+    sync::Once,
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+
+/// 引数で振る舞いを変える。`ready` を書いてから待つ。
+const APP: &str = r#"
+import java.nio.file.*;
+public class App {
+    public static void main(String[] args) throws Exception {
+        Path dir = Path.of("").toAbsolutePath();
+        String mode = args.length > 0 ? args[0] : "";
+        if (mode.equals("crash")) { System.err.println("設定が足りません"); System.exit(3); }
+        if (mode.equals("quick")) { System.out.println("done"); return; }
+        if (mode.equals("late")) { Thread.sleep(3500); System.exit(7); }
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            try {
+                if (mode.equals("stubborn")) Thread.sleep(60_000);
+                Files.writeString(dir.resolve("hook.txt"), "ran");
+            } catch (Exception e) { }
+        }));
+        String child = "";
+        if (mode.equals("stubborn")) {
+            Process p = new ProcessBuilder("ping", "-n", "120", "127.0.0.1")
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+            child = String.valueOf(p.pid());
+        }
+        Files.writeString(dir.resolve("ready.txt"),
+            System.getenv("GREETING") + "|" + System.getProperty("mode") + "|" + child);
+        Thread.sleep(120_000);
+    }
+}
+"#;
+
+struct Sandbox {
+    pipe: String,
+    home: PathBuf,
+}
+
+impl Sandbox {
+    fn new(name: &str) -> Self {
+        static BUILD: Once = Once::new();
+        BUILD.call_once(|| {
+            let status = Command::new(env!("CARGO"))
+                .args(["build", "--package", "java-managerd"])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        });
+        let id = format!("{}-{name}", std::process::id());
+        let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("apps {id}"));
+        fs::create_dir_all(home.join("work")).unwrap();
+        fs::write(home.join("work/App.java"), APP).unwrap();
+        Self {
+            pipe: format!(r"\\.\pipe\java-manager-apps-test-{id}"),
+            home,
+        }
+    }
+
+    fn work(&self) -> PathBuf {
+        self.home.join("work")
+    }
+
+    /// `App.java` を引数付きで動かす登録を書く。
+    fn register(&self, apps: &[(&str, &[&str])]) {
+        let compiled = self.work().join("App.class");
+        if !compiled.exists() {
+            let status = Command::new(jdk().join("bin/javac"))
+                .args(["-encoding", "UTF-8", "App.java"])
+                .current_dir(self.work())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let apps: Vec<Value> = apps
+            .iter()
+            .map(|(id, args)| {
+                json!({
+                    "id": id, "name": format!("{id} app"), "jdk": jdk(),
+                    "classpath": ["."], "mainClass": "App", "args": args,
+                    "jvmOptions": ["-Dmode=test", "-Xmx64m"],
+                    "workingDirectory": self.work(), "env": { "GREETING": "hello world" },
+                })
+            })
+            .collect();
+        fs::write(
+            self.home.join("apps.json"),
+            json!({ "apps": apps }).to_string(),
+        )
+        .unwrap();
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_java-manager"));
+        command
+            .args(args)
+            .env("JAVA_MANAGER_PIPE", &self.pipe)
+            .env("JAVA_MANAGER_HOME", &self.home);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).stdin(Stdio::null()).output().unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let output = self.run(&[args, &["--json"]].concat());
+        assert!(output.status.success(), "{args:?} {output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    #[track_caller]
+    fn error(&self, args: &[&str], code: &str) -> String {
+        let output = self.run(&[args, &["--json"]].concat());
+        assert_eq!(output.status.code(), Some(1), "{args:?} {output:?}");
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["error"]["code"], code, "{reply}");
+        reply["error"]["message"].as_str().unwrap().to_owned()
+    }
+
+    fn wait_ready(&self) -> String {
+        let path = self.work().join("ready.txt");
+        wait_until(|| {
+            fs::read_to_string(&path)
+                .ok()
+                .filter(|text| !text.is_empty())
+        })
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        for id in ["app", "other"] {
+            let _ = self.run(&["stop", id, "--force"]);
+        }
+        let _ = self.run(&["daemon", "stop"]);
+    }
+}
+
+#[track_caller]
+fn wait_until<T>(mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "時間切れ");
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn jdk() -> PathBuf {
+    env::var_os("JAVA_HOME")
+        .expect("テストにはJAVA_HOMEが必要")
+        .into()
+}
+
+fn is_running(pid: u64) -> bool {
+    let output = Command::new("tasklist")
+        .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
+}
+
+#[test]
+fn starts_reports_and_stops_gracefully() {
+    let sandbox = Sandbox::new("lifecycle");
+    sandbox.register(&[("app", &[]), ("other", &[])]);
+    let status = sandbox.json(&["status", "app"]);
+    assert_eq!(status["state"], "stopped");
+    assert_eq!(status["name"], "app app");
+    assert_eq!(status["pid"], Value::Null);
+
+    let started = sandbox.json(&["start", "app"]);
+    assert_eq!(started["state"], "running");
+    let pid = started["pid"].as_u64().unwrap();
+    assert_eq!(sandbox.wait_ready(), "hello world|test|");
+    assert_eq!(sandbox.json(&["status", "app"]), started);
+    assert_eq!(sandbox.json(&["status", "other"])["state"], "stopped");
+
+    let list = sandbox.json(&["list"]);
+    let processes = list["processes"].as_array().unwrap();
+    let found = processes.iter().find(|p| p["pid"] == pid).unwrap();
+    assert_eq!(found["managed"], true);
+    assert_eq!(found["appId"], "app");
+
+    let message = sandbox.error(&["start", "app"], "already_running");
+    assert!(message.contains(&pid.to_string()), "{message}");
+
+    let stopped = sandbox.json(&["stop", "app"]);
+    assert_eq!(stopped["state"], "stopped");
+    assert_eq!(stopped["stopReason"], "requested");
+    assert_eq!(stopped["pid"], Value::Null);
+    assert!(!is_running(pid));
+    let hook = fs::read_to_string(sandbox.work().join("hook.txt"));
+    assert_eq!(hook.unwrap(), "ran", "終了処理が動くこと");
+
+    assert_eq!(sandbox.json(&["stop", "app"])["state"], "stopped");
+}
+
+#[test]
+fn restart_replaces_process() {
+    let sandbox = Sandbox::new("restart");
+    sandbox.register(&[("app", &[])]);
+    let first = sandbox.json(&["restart", "app"])["pid"].as_u64().unwrap();
+    sandbox.wait_ready();
+    let second = sandbox.json(&["restart", "app"])["pid"].as_u64().unwrap();
+    assert_ne!(first, second);
+    assert!(!is_running(first));
+    assert!(is_running(second));
+}
+
+#[test]
+fn app_survives_daemon_and_is_adopted() {
+    let sandbox = Sandbox::new("adopt");
+    sandbox.register(&[("app", &[]), ("other", &["late"])]);
+    let started = sandbox.json(&["start", "app"]);
+    sandbox.wait_ready();
+    let late = sandbox.json(&["start", "other"])["pid"].as_u64().unwrap();
+    sandbox.json(&["daemon", "stop"]);
+    assert!(is_running(started["pid"].as_u64().unwrap()));
+    wait_until(|| (!is_running(late)).then_some(()));
+
+    assert_eq!(sandbox.json(&["status", "app"]), started);
+    sandbox.error(&["start", "app"], "already_running");
+    let vanished = sandbox.json(&["status", "other"]);
+    assert_eq!(vanished["state"], "stopped");
+    assert_eq!(vanished["stopReason"], "unknown");
+    // 登録を消しても、動いている間は止められる。
+    fs::write(sandbox.home.join("apps.json"), r#"{"apps":[]}"#).unwrap();
+    assert_eq!(sandbox.json(&["stop", "app"])["stopReason"], "requested");
+    assert!(sandbox.work().join("hook.txt").exists());
+}
+
+#[test]
+fn concurrent_starts_launch_once() {
+    let sandbox = Sandbox::new("concurrent");
+    sandbox.register(&[("app", &[])]);
+    let outputs: Vec<Output> = thread::scope(|scope| {
+        let runs: Vec<_> = (0..6)
+            .map(|_| scope.spawn(|| sandbox.run(&["start", "app", "--json"])))
+            .collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+    let succeeded = outputs.iter().filter(|o| o.status.success()).count();
+    assert_eq!(succeeded, 1, "{outputs:?}");
+}
+
+#[test]
+fn reports_startup_failure_with_output() {
+    let sandbox = Sandbox::new("crash");
+    sandbox.register(&[("app", &["crash"]), ("other", &["quick"])]);
+    let message = sandbox.error(&["start", "app"], "app_start_failed");
+    assert!(message.contains("終了コード 3"), "{message}");
+    assert!(message.contains("設定が足りません"), "{message}");
+    let status = sandbox.json(&["status", "app"]);
+    assert_eq!(status["state"], "failed");
+    assert_eq!(status["exitCode"], 3);
+
+    // すぐに正常終了するものは失敗ではない。
+    let quick = sandbox.json(&["start", "other"]);
+    assert_eq!(quick["state"], "stopped");
+    assert_eq!(quick["exitCode"], 0);
+    assert_eq!(quick["stopReason"], "exited");
+}
+
+#[test]
+fn detects_crash_after_startup() {
+    let sandbox = Sandbox::new("late");
+    sandbox.register(&[("app", &["late"])]);
+    assert_eq!(sandbox.json(&["start", "app"])["state"], "running");
+    let failed = wait_until(|| {
+        let status = sandbox.json(&["status", "app"]);
+        (status["state"] != "running").then_some(status)
+    });
+    assert_eq!(failed["state"], "failed");
+    assert_eq!(failed["exitCode"], 7);
+    assert!(failed["exitedAt"].is_string());
+}
+
+#[test]
+fn stubborn_app_is_killed_only_when_forced() {
+    let sandbox = Sandbox::new("stubborn");
+    sandbox.register(&[("app", &["stubborn"])]);
+    let pid = sandbox.json(&["start", "app"])["pid"].as_u64().unwrap();
+    let ready = sandbox.wait_ready();
+    let child: u64 = ready.rsplit('|').next().unwrap().parse().unwrap();
+
+    let message = sandbox.error(&["stop", "app"], "stop_timeout");
+    assert!(message.contains("--force"), "{message}");
+    assert!(is_running(pid));
+
+    let stopped = sandbox.json(&["stop", "app", "--force"]);
+    assert_eq!(stopped["state"], "stopped");
+    assert_eq!(stopped["stopReason"], "forced");
+    assert!(!is_running(pid));
+    assert!(!is_running(child), "子プロセスも止まること");
+}
+
+#[test]
+fn explains_configuration_mistakes() {
+    let sandbox = Sandbox::new("config");
+    let message = sandbox.error(&["start", "app"], "app_not_found");
+    assert!(message.contains("apps.json"), "{message}");
+    fs::write(sandbox.home.join("apps.json"), "{ broken").unwrap();
+    sandbox.error(&["start", "app"], "config_invalid");
+    let apps = json!({ "apps": [
+        { "id": "app", "jar": "missing.jar", "jdk": jdk(), "workingDirectory": sandbox.work() },
+        { "id": "typo", "jra": "x.jar", "workingDirectory": sandbox.work() },
+    ]});
+    fs::write(sandbox.home.join("apps.json"), format!("\u{feff}{apps}")).unwrap();
+    let message = sandbox.error(&["start", "app"], "config_invalid");
+    assert!(message.contains("missing.jar"), "{message}");
+    let message = sandbox.error(&["start", "typo"], "config_invalid");
+    assert!(message.contains("jra"), "{message}");
+    let message = sandbox.error(&["start", "none"], "app_not_found");
+    assert!(message.contains("app"), "{message}");
+}
+
+struct External(Child);
+
+impl Drop for External {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn external_java_needs_confirmation() {
+    let sandbox = Sandbox::new("external");
+    sandbox.register(&[("app", &[])]);
+    let child = Command::new(jdk().join("bin/java"))
+        .args(["-cp", ".", "App"])
+        .current_dir(sandbox.work())
+        .spawn()
+        .unwrap();
+    let mut external = External(child);
+    sandbox.wait_ready();
+    let pid = external.0.id().to_string();
+
+    let message = sandbox.error(&["stop", "--pid", &pid], "confirmation_required");
+    assert!(
+        message.contains(&pid) && message.contains("--yes"),
+        "{message}"
+    );
+    assert!(external.0.try_wait().unwrap().is_none());
+
+    let own = std::process::id().to_string();
+    sandbox.error(&["stop", "--pid", &own, "--yes"], "process_not_found");
+
+    let stopped = sandbox.json(&["stop", "--pid", &pid, "--yes"]);
+    assert_eq!(stopped["stopped"], true);
+    assert!(external.0.try_wait().unwrap().is_some());
+
+    // 管理対象は、アプリIDで止めるよう促す。
+    let managed = sandbox.json(&["start", "app"])["pid"].to_string();
+    let message = sandbox.error(&["stop", "--pid", &managed, "--yes"], "managed_process");
+    assert!(message.contains("stop app"), "{message}");
+}

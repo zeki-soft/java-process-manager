@@ -2,6 +2,7 @@
 
 use std::{io, path::PathBuf, time::Duration};
 
+use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -11,6 +12,7 @@ use tokio::{
 use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED};
 
 use crate::{
+    apps::{AppStatus, StoppedProcess},
     java::ProcessList,
     pipe::default_pipe_name,
     protocol::{DaemonInfo, Method, PROTOCOL_VERSION, Request, Response},
@@ -18,6 +20,8 @@ use crate::{
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// 停止の待ち時間に、同じアプリの先の操作が終わるのを待つ分を加えたもの。
+const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -34,7 +38,7 @@ pub enum ClientError {
         "常駐プロセスのバージョンが合いません。`java-manager daemon stop` を実行してから、もう一度お試しください"
     )]
     ProtocolMismatch,
-    #[error("常駐プロセスがエラーを返しました（{code}）: {message}")]
+    #[error("{message}")]
     Daemon { code: String, message: String },
     #[error("常駐プロセスの応答を解釈できません: {0}")]
     InvalidResponse(#[from] serde_json::Error),
@@ -48,13 +52,13 @@ pub enum ClientError {
 
 impl ClientError {
     /// 文言が変わっても判別できる、機械向けの識別子。
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> &str {
         match self {
             Self::NotRunning => "not_running",
             Self::AccessDenied => "access_denied",
             Self::Timeout => "timeout",
             Self::ProtocolMismatch => "protocol_mismatch",
-            Self::Daemon { .. } => "daemon_error",
+            Self::Daemon { code, .. } => code,
             Self::InvalidResponse(_) => "invalid_response",
             Self::DaemonNotFound(_) => "daemon_not_found",
             Self::StartFailed(_) => "start_failed",
@@ -89,13 +93,45 @@ impl Client {
         self.request(Method::List).await
     }
 
+    pub async fn start(&self, id: &str) -> Result<AppStatus, ClientError> {
+        self.request(Method::Start { id: id.to_owned() }).await
+    }
+
+    pub async fn stop(&self, id: &str, force: bool) -> Result<AppStatus, ClientError> {
+        let id = id.to_owned();
+        self.request(Method::Stop { id, force }).await
+    }
+
+    pub async fn restart(&self, id: &str) -> Result<AppStatus, ClientError> {
+        self.request(Method::Restart { id: id.to_owned() }).await
+    }
+
+    pub async fn status(&self, id: &str) -> Result<AppStatus, ClientError> {
+        self.request(Method::Status { id: id.to_owned() }).await
+    }
+
+    /// 管理対象ではないJavaを強制終了する。`started_at` は一覧で確認した値を渡す。
+    pub async fn stop_external(
+        &self,
+        pid: u32,
+        started_at: DateTime<Utc>,
+    ) -> Result<StoppedProcess, ClientError> {
+        self.request(Method::StopExternal { pid, started_at }).await
+    }
+
     pub async fn shutdown(&self) -> Result<DaemonInfo, ClientError> {
         self.request(Method::Shutdown).await
     }
 
     async fn request<T: DeserializeOwned>(&self, method: Method) -> Result<T, ClientError> {
         let pipe = self.open().await?;
-        match timeout(RESPONSE_TIMEOUT, exchange(pipe, method)).await {
+        let limit = match method {
+            Method::Start { .. } | Method::Stop { .. } | Method::Restart { .. } => {
+                OPERATION_TIMEOUT
+            }
+            _ => RESPONSE_TIMEOUT,
+        };
+        match timeout(limit, exchange(pipe, method)).await {
             // 応答の前に切れたのは、相手が終了したため。
             Ok(Err(ClientError::Io(e))) if is_disconnect(&e) => Err(ClientError::NotRunning),
             Ok(result) => result,
