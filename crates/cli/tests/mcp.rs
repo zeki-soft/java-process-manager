@@ -180,7 +180,10 @@ impl McpSession {
             "tools/call",
             json!({ "name": name, "arguments": arguments }),
         );
-        assert!(reply.get("error").is_none(), "unexpected rpc error: {reply}");
+        assert!(
+            reply.get("error").is_none(),
+            "unexpected rpc error: {reply}"
+        );
         reply["result"].clone()
     }
 
@@ -235,7 +238,9 @@ fn mcp_end_to_end_lifecycle_matches_cli_and_enforces_stop_confirmation() {
 
     let started = mcp.call_tool(5, "start_java_application", json!({ "appId": "app" }));
     assert_eq!(started["isError"], false);
-    let pid = started["structuredContent"]["data"]["pid"].as_u64().unwrap();
+    let pid = started["structuredContent"]["data"]["pid"]
+        .as_u64()
+        .unwrap();
     assert_eq!(started["structuredContent"]["data"]["state"], "running");
 
     let cli_status = sandbox.cli_json(&["status", "app"]);

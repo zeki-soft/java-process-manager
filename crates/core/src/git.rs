@@ -41,9 +41,7 @@ impl GitConfig {
             worktree_path,
             branch: trim(self.branch),
         };
-        if config.repository.is_none()
-            && config.worktree_path.is_none()
-            && config.branch.is_none()
+        if config.repository.is_none() && config.worktree_path.is_none() && config.branch.is_none()
         {
             None
         } else {
@@ -180,10 +178,7 @@ pub fn resolve(working_directory: &Path, configured: Option<&GitConfig>) -> Opti
     }
     // ワークツリーまたは作業フォルダが消えていても、設定にGit情報があれば missing として返す。
     let git = configured?;
-    let worktree_path = git
-        .worktree_path
-        .as_deref()
-        .unwrap_or(working_directory);
+    let worktree_path = git.worktree_path.as_deref().unwrap_or(working_directory);
     let repository = git
         .repository
         .clone()
@@ -459,7 +454,10 @@ mod tests {
         assert_eq!(linked_info.repository, "demo-service");
         assert_eq!(linked_info.branch.as_deref(), Some("feature/x"));
         assert!(linked_info.linked_worktree);
-        assert!(same_path(&linked_info.worktree_path, &display_path(&linked)));
+        assert!(same_path(
+            &linked_info.worktree_path,
+            &display_path(&linked)
+        ));
 
         let inspected = inspect(&sub);
         assert_eq!(inspected.worktrees.len(), 2);

@@ -345,6 +345,13 @@ test("Windowsログオン時の自動起動を切り替えられる", async () =
   await click(checkbox);
   expect(calls("set_autostart")).toEqual([["set_autostart", { enabled: true }]]);
   expect(checkbox.checked).toBe(true);
+
+  handlers.set_autostart = () => {
+    throw { code: "autostart_error", message: "レジストリに書き込めません" };
+  };
+  await click(checkbox);
+  expect(screen.getByRole("alert").textContent).toContain("レジストリに書き込めません");
+  expect(checkbox.checked).toBe(true);
 });
 
 test("トレイで失敗した停止の理由を表示し、画面から強制終了できる", async () => {

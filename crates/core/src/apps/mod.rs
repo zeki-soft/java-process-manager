@@ -218,9 +218,8 @@ impl Manager {
             {
                 let wd = config.working_directory.to_string_lossy().into_owned();
                 status.git = git::resolve(&config.working_directory, config.git.as_ref());
-                status.orphaned_worktree =
-                    !config.working_directory.exists()
-                        || status.git.as_ref().is_some_and(|git| git.missing);
+                status.orphaned_worktree = !config.working_directory.exists()
+                    || status.git.as_ref().is_some_and(|git| git.missing);
                 status.working_directory = Some(wd);
             }
             return Ok(status);

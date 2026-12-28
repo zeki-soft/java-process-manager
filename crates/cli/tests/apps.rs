@@ -336,6 +336,10 @@ fn concurrent_starts_launch_once() {
     });
     let succeeded = outputs.iter().filter(|o| o.status.success()).count();
     assert_eq!(succeeded, 1, "{outputs:?}");
+    for failed in outputs.iter().filter(|o| !o.status.success()) {
+        let body: Value = serde_json::from_slice(&failed.stdout).unwrap();
+        assert_eq!(body["error"]["code"], "already_running", "{body}");
+    }
 }
 
 #[test]
@@ -687,7 +691,12 @@ fn manages_git_worktrees_detects_port_conflicts_and_orphaned_processes() {
     // 4. ワークツリーを削除すると残存プロセスとして検出され、そのまま停止できる。
     // Windowsでは実行中の作業フォルダ自体はロックされることがあるため、.git の削除と worktree prune で削除済み状態を再現する。
     let _ = Command::new("git")
-        .args(["worktree", "remove", "--force", feature_wt.to_str().unwrap()])
+        .args([
+            "worktree",
+            "remove",
+            "--force",
+            feature_wt.to_str().unwrap(),
+        ])
         .current_dir(&main_repo)
         .output();
     let _ = fs::remove_file(feature_wt.join(".git"));

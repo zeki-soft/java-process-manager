@@ -370,4 +370,18 @@ mod tests {
         fs::write(&file, r#"{"apps":[{"id":"app"},{"id":"APP"}]}"#).unwrap();
         assert_eq!(find(&file, "app").unwrap_err().code, "config_invalid");
     }
+
+    #[test]
+    fn reports_secret_unavailable_when_dpapi_ciphertext_is_corrupted() {
+        let jdk = jdk();
+        let app = config(json!({
+            "id": "secret-broken",
+            "jdk": jdk,
+            "jar": "app.jar",
+            "workingDirectory": jdk,
+            "secretEnv": { "API_KEY": "not-valid-dpapi-base64!!!" }
+        }));
+        let error = app.command().unwrap_err();
+        assert_eq!(error.code, "secret_unavailable");
+    }
 }

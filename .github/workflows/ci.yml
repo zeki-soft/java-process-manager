@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend & Schema
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Validate JSON schema
+        run: node scripts/check-schema.mjs
+
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Run GUI unit tests
+        working-directory: apps/desktop
+        run: npm test
+
+      - name: Type-check and build frontend
+        working-directory: apps/desktop
+        run: npm run build
+
+  rust-test:
+    name: Rust Lint & Integration Tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Rust unit and integration tests
+        run: cargo test --workspace
+
+  windows-build:
+    name: Windows Installer Build
+    runs-on: windows-latest
+    needs: [frontend]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Build Windows binaries and NSIS installer
+        working-directory: apps/desktop
+        run: npm run build:installer
+
+      - name: Verify build artifacts
+        shell: pwsh
+        run: |
+          foreach ($file in @(
+            "target/release/java-manager-desktop.exe",
+            "target/release/java-manager.exe",
+            "target/release/java-managerd.exe"
+          )) {
+            if (-not (Test-Path $file)) { throw "Missing artifact: $file" }
+          }
+          $installers = Get-ChildItem "target/release/bundle/nsis/*-setup.exe" -ErrorAction SilentlyContinue
+          if (-not $installers) { throw "Missing NSIS installer in target/release/bundle/nsis/" }
+          $installers | Select-Object Name, Length
+
+      - name: Upload NSIS installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-nsis-installer
+          path: target/release/bundle/nsis/*-setup.exe
+          retention-days: 7
+          if-no-files-found: error
