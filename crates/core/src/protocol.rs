@@ -2,12 +2,14 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Method {
     Ping,
+    /// 実行中のJavaプロセスを調べる。
+    List,
     /// 更新前の常駐プロセスも止められるよう、バージョンが違っても受け付ける。
     Shutdown,
 }
@@ -38,7 +40,7 @@ impl DaemonInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum Response {
-    Ok(DaemonInfo),
+pub enum Response<T> {
+    Ok(T),
     Error { code: String, message: String },
 }

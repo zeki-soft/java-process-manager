@@ -2,6 +2,7 @@
 
 use std::{io, time::Duration};
 
+use serde::Serialize;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::windows::named_pipe::NamedPipeServer,
@@ -11,6 +12,7 @@ use tokio::{
 
 use crate::{
     client::{Client, ClientError},
+    java,
     pipe::create_server,
     protocol::{DaemonInfo, Method, PROTOCOL_VERSION, Request, Response},
 };
@@ -88,8 +90,7 @@ async fn handle(pipe: NamedPipeServer) -> bool {
         return false;
     }
 
-    let (response, stop) = respond(&line);
-    let mut reply = serde_json::to_vec(&response).expect("応答は必ずJSONにできる");
+    let (mut reply, stop) = respond(&line).await;
     reply.push(b'\n');
     if timeout(REQUEST_TIMEOUT, pipe.write_all(&reply))
         .await
@@ -105,35 +106,49 @@ async fn handle(pipe: NamedPipeServer) -> bool {
     stop
 }
 
-fn respond(line: &[u8]) -> (Response, bool) {
-    match serde_json::from_slice::<Request>(line) {
-        Ok(Request {
-            method: Method::Shutdown,
-            ..
-        }) => (Response::Ok(DaemonInfo::current()), true),
-        Ok(Request { protocol, .. }) if protocol != PROTOCOL_VERSION => (
-            error(
-                "protocol_mismatch",
-                format!(
-                    "通信バージョンが違います（要求: {protocol}、常駐プロセス: {PROTOCOL_VERSION}）"
-                ),
-            ),
-            false,
-        ),
-        Ok(Request {
-            method: Method::Ping,
-            ..
-        }) => (Response::Ok(DaemonInfo::current()), false),
-        Err(e) => (
-            error("invalid_request", format!("要求を解釈できません: {e}")),
-            false,
-        ),
+async fn respond(line: &[u8]) -> (Vec<u8>, bool) {
+    let request = match serde_json::from_slice::<Request>(line) {
+        Ok(request) => request,
+        Err(e) => {
+            return (
+                failure("invalid_request", format!("要求を解釈できません: {e}")),
+                false,
+            );
+        }
+    };
+    if request.method == Method::Shutdown {
+        return (success(DaemonInfo::current()), true);
     }
+    if request.protocol != PROTOCOL_VERSION {
+        let message = format!(
+            "通信バージョンが違います（要求: {}、常駐プロセス: {PROTOCOL_VERSION}）",
+            request.protocol
+        );
+        return (failure("protocol_mismatch", message), false);
+    }
+    let reply = match request.method {
+        Method::Ping | Method::Shutdown => success(DaemonInfo::current()),
+        // 調べている間も、他の接続に応答できるようにする。
+        Method::List => match tokio::task::spawn_blocking(java::list).await {
+            Ok(Ok(list)) => success(list),
+            Ok(Err(e)) => failure("list_failed", format!("プロセスを調べられません: {e}")),
+            Err(e) => failure("list_failed", format!("プロセスを調べられません: {e}")),
+        },
+    };
+    (reply, false)
 }
 
-fn error(code: &str, message: String) -> Response {
-    Response::Error {
+fn success<T: Serialize>(value: T) -> Vec<u8> {
+    encode(&Response::Ok(value))
+}
+
+fn failure(code: &str, message: String) -> Vec<u8> {
+    encode(&Response::<()>::Error {
         code: code.to_owned(),
         message,
-    }
+    })
+}
+
+fn encode<T: Serialize>(response: &Response<T>) -> Vec<u8> {
+    serde_json::to_vec(response).expect("応答は必ずJSONにできる")
 }
