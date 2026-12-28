@@ -72,6 +72,16 @@ async fn ping_returns_current_pid() {
 }
 
 #[tokio::test]
+async fn list_excludes_non_java_processes() {
+    let (client, name, _server) = start().await;
+    let list = client.list().await.unwrap();
+    assert!(list.processes.iter().all(|p| p.pid != std::process::id()));
+    // 更新前の常駐プロセスや利用者とは、内容を取り違えないようエラーにする。
+    let reply = send_raw(&name, "{\"protocol\":1,\"method\":\"list\"}\n").await;
+    assert_eq!(reply["error"]["code"], "protocol_mismatch");
+}
+
+#[tokio::test]
 async fn second_server_reports_already_running() {
     let (client, name, _server) = start().await;
     assert_eq!(serve(&name).await.unwrap(), ServeOutcome::AlreadyRunning);

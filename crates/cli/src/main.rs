@@ -1,5 +1,7 @@
 //! 常駐プロセスを操作するCLI。
 
+mod table;
+
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -23,6 +25,8 @@ struct Cli {
 enum Command {
     /// 常駐プロセスへの接続を確認する（動いていなければ起動する）
     Ping,
+    /// 実行中のJavaプロセスを一覧にする
+    List,
     /// 常駐プロセスを操作する
     #[command(subcommand)]
     Daemon(DaemonCommand),
@@ -71,6 +75,12 @@ async fn run(command: Command) -> Result<(Value, String), ClientError> {
                 info.version, info.pid
             );
             Ok((serde_json::to_value(info)?, text))
+        }
+        Command::List => {
+            launch::ensure_running(&client).await?;
+            let list = client.list().await?;
+            let text = table::render(&list);
+            Ok((serde_json::to_value(list)?, text))
         }
         Command::Daemon(DaemonCommand::Stop) => Ok(match launch::stop(&client).await? {
             Some(info) => (

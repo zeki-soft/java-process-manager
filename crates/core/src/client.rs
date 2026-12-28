@@ -2,6 +2,7 @@
 
 use std::{io, path::PathBuf, time::Duration};
 
+use serde::de::DeserializeOwned;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::windows::named_pipe::{ClientOptions, NamedPipeClient},
@@ -10,13 +11,14 @@ use tokio::{
 use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED};
 
 use crate::{
+    java::ProcessList,
     pipe::default_pipe_name,
     protocol::{DaemonInfo, Method, PROTOCOL_VERSION, Request, Response},
 };
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -82,11 +84,16 @@ impl Client {
         self.request(Method::Ping).await
     }
 
+    /// 実行中のJavaプロセスを調べる。
+    pub async fn list(&self) -> Result<ProcessList, ClientError> {
+        self.request(Method::List).await
+    }
+
     pub async fn shutdown(&self) -> Result<DaemonInfo, ClientError> {
         self.request(Method::Shutdown).await
     }
 
-    async fn request(&self, method: Method) -> Result<DaemonInfo, ClientError> {
+    async fn request<T: DeserializeOwned>(&self, method: Method) -> Result<T, ClientError> {
         let pipe = self.open().await?;
         match timeout(RESPONSE_TIMEOUT, exchange(pipe, method)).await {
             // 応答の前に切れたのは、相手が終了したため。
@@ -126,7 +133,10 @@ fn is_disconnect(error: &io::Error) -> bool {
     ) || error.raw_os_error() == Some(ERROR_PIPE_NOT_CONNECTED as i32)
 }
 
-async fn exchange(pipe: NamedPipeClient, method: Method) -> Result<DaemonInfo, ClientError> {
+async fn exchange<T: DeserializeOwned>(
+    pipe: NamedPipeClient,
+    method: Method,
+) -> Result<T, ClientError> {
     let mut pipe = BufReader::new(pipe);
     let mut line = serde_json::to_vec(&Request {
         protocol: PROTOCOL_VERSION,
@@ -143,7 +153,7 @@ async fn exchange(pipe: NamedPipeClient, method: Method) -> Result<DaemonInfo, C
         return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
     }
     match serde_json::from_slice(&reply)? {
-        Response::Ok(info) => Ok(info),
+        Response::Ok(value) => Ok(value),
         Response::Error { code, .. } if code == "protocol_mismatch" => {
             Err(ClientError::ProtocolMismatch)
         }
