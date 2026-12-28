@@ -45,6 +45,7 @@ export default function App() {
             <AppTable
               apps={overview.apps}
               appsFile={overview.appsFile}
+              trayErrors={overview.trayErrors}
               disabled={disabled}
               refresh={refresh}
             />

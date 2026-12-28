@@ -15,11 +15,12 @@ const STOP_FAILURES = ["stop_timeout", "stop_failed"];
 type Props = {
   apps: AppOverview[];
   appsFile: string;
+  trayErrors?: Record<string, BackendError>;
   disabled: boolean;
   refresh: () => Promise<void>;
 };
 
-export function AppTable({ apps, appsFile, disabled, refresh }: Props) {
+export function AppTable({ apps, appsFile, trayErrors, disabled, refresh }: Props) {
   const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>("all");
   const [pending, setPending] = useState<Record<string, string | undefined>>({});
   const [failures, setFailures] = useState<Record<string, BackendError | undefined>>({});
@@ -78,7 +79,7 @@ export function AppTable({ apps, appsFile, disabled, refresh }: Props) {
               key={app.id}
               app={app}
               pending={pending[app.id]}
-              failure={failures[app.id]}
+              failure={pending[app.id] ? undefined : (trayErrors?.[app.id] ?? failures[app.id])}
               disabled={disabled}
               run={(label, operation) => void run(app.id, label, operation)}
             />
