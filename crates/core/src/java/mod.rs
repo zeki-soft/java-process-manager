@@ -27,6 +27,8 @@ pub struct JavaProcess {
     pub ports: Option<Vec<u16>>,
     /// この管理ツールから起動したものか。
     pub managed: bool,
+    /// 管理対象のアプリID。
+    pub app_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +61,11 @@ fn is_java_name(name: &str) -> bool {
     ["java.exe", "javaw.exe"]
         .iter()
         .any(|java| name.eq_ignore_ascii_case(java))
+}
+
+/// 名前で判断せざるを得ないものを除き、確かにJavaを実行しているか。
+pub(crate) fn is_java(pid: u32) -> bool {
+    matches!(windows::find_jvm(pid), Jvm::Loaded(_))
 }
 
 /// 現在のJavaプロセスを調べ、PIDの順に返す。
@@ -118,6 +125,7 @@ pub fn list() -> io::Result<ProcessList> {
                     .as_ref()
                     .map(|ports| ports.get(&pid).cloned().unwrap_or_default()),
                 managed: false,
+                app_id: None,
             }
         })
         .collect();

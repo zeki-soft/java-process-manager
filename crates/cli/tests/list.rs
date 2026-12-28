@@ -54,6 +54,7 @@ impl Sandbox {
         let output = Command::new(env!("CARGO_BIN_EXE_java-manager"))
             .args(args)
             .env("JAVA_MANAGER_PIPE", &self.pipe)
+            .env("JAVA_MANAGER_HOME", &self.directory)
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -90,6 +91,7 @@ impl Drop for Sandbox {
         let _ = Command::new(env!("CARGO_BIN_EXE_java-manager"))
             .args(["daemon", "stop"])
             .env("JAVA_MANAGER_PIPE", &self.pipe)
+            .env("JAVA_MANAGER_HOME", &self.directory)
             .output();
     }
 }

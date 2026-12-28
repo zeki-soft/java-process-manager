@@ -10,14 +10,14 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 struct CommandError {
-    code: &'static str,
+    code: String,
     message: String,
 }
 
 impl From<ClientError> for CommandError {
     fn from(error: ClientError) -> Self {
         Self {
-            code: error.code(),
+            code: error.code().to_owned(),
             message: error.to_string(),
         }
     }

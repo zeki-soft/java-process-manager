@@ -42,7 +42,10 @@ impl Sandbox {
 
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_java-manager"));
-        command.args(args).env("JAVA_MANAGER_PIPE", &self.pipe);
+        command
+            .args(args)
+            .env("JAVA_MANAGER_PIPE", &self.pipe)
+            .env("JAVA_MANAGER_HOME", env!("CARGO_TARGET_TMPDIR"));
         command
     }
 
@@ -75,7 +78,7 @@ fn first_ping_with_captured_output_returns() {
     let sandbox = Sandbox::new();
     let info = sandbox.json(&["ping", "--json"]);
     assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(info["protocol"], 2);
+    assert_eq!(info["protocol"], 3);
     assert!(info["pid"].as_u64().unwrap() > 0);
 }
 

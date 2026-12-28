@@ -1,33 +1,21 @@
-//! `list` の人向けの表示。
+//! 人向けの表示。
 
-use chrono::Local;
-use java_manager_core::java::{JavaProcess, ProcessList};
+use chrono::{DateTime, Local, Utc};
+use java_manager_core::{
+    apps::{AppState, AppStatus, StopReason},
+    java::{JavaProcess, ProcessList},
+};
 use unicode_width::UnicodeWidthStr;
 
 const HEADER: [&str; 6] = ["PID", "名前", "バージョン", "ポート", "起動時刻", "区分"];
 const UNKNOWN: &str = "不明";
 
-pub fn render(list: &ProcessList) -> String {
+pub fn list(list: &ProcessList) -> String {
     let mut lines = Vec::new();
     if list.processes.is_empty() {
         lines.push("実行中のJavaプロセスは見つかりませんでした".to_owned());
     } else {
-        let rows: Vec<_> = list.processes.iter().map(row).collect();
-        let header = HEADER.map(str::to_owned);
-        let widths: [usize; HEADER.len()] = std::array::from_fn(|i| {
-            let cells = rows.iter().chain([&header]).map(|row| row[i].width());
-            cells.max().unwrap_or(0)
-        });
-        lines.push(align(&header, &widths));
-        for (process, row) in list.processes.iter().zip(&rows) {
-            lines.push(align(row, &widths));
-            lines.push(format!("  実行ファイル: {}", text(&process.executable)));
-            lines.push(format!(
-                "  作業フォルダ: {}",
-                text(&process.working_directory)
-            ));
-            lines.push(format!("  コマンド:     {}", text(&process.command)));
-        }
+        lines.push(table(&list.processes));
         lines.push(String::new());
         lines.push(format!(
             "{}個のJavaプロセスが見つかりました",
@@ -43,6 +31,85 @@ pub fn render(list: &ProcessList) -> String {
     lines.join("\n")
 }
 
+pub fn process(process: &JavaProcess) -> String {
+    table(std::slice::from_ref(process))
+}
+
+fn table(processes: &[JavaProcess]) -> String {
+    let rows: Vec<_> = processes.iter().map(row).collect();
+    let header = HEADER.map(str::to_owned);
+    let widths: [usize; HEADER.len()] = std::array::from_fn(|i| {
+        let cells = rows.iter().chain([&header]).map(|row| row[i].width());
+        cells.max().unwrap_or(0)
+    });
+    let mut lines = vec![align(&header, &widths)];
+    for (process, row) in processes.iter().zip(&rows) {
+        lines.push(align(row, &widths));
+        lines.push(format!("  実行ファイル: {}", text(&process.executable)));
+        lines.push(format!(
+            "  作業フォルダ: {}",
+            text(&process.working_directory)
+        ));
+        lines.push(format!("  コマンド:     {}", text(&process.command)));
+    }
+    lines.join("\n")
+}
+
+pub fn status(status: &AppStatus) -> String {
+    let state = match status.state {
+        AppState::Running => format!(
+            "実行中（PID {}、起動 {}）",
+            status.pid.unwrap_or_default(),
+            time(status.started_at)
+        ),
+        AppState::Failed => format!(
+            "異常終了（終了コード {}、{}）",
+            exit_code(status),
+            time(status.exited_at)
+        ),
+        AppState::Stopped => match status.stop_reason {
+            None => "停止（まだ起動していません）".to_owned(),
+            Some(StopReason::Unknown) => {
+                "停止（常駐プロセスが動いていない間に終了したため、終了コードは不明）".to_owned()
+            }
+            Some(StopReason::Forced) => format!("停止（強制終了、{}）", time(status.exited_at)),
+            Some(StopReason::Requested | StopReason::Exited) => format!(
+                "停止（終了コード {}、{}）",
+                exit_code(status),
+                time(status.exited_at)
+            ),
+        },
+    };
+    let mut lines = vec![format!(
+        "{}（{}）: {state}",
+        printable(&status.name),
+        status.id
+    )];
+    if status.pid.is_some() || status.stop_reason.is_some() {
+        lines.push(format!("  標準出力:   {}", status.stdout_log));
+        lines.push(format!("  エラー出力: {}", status.stderr_log));
+    }
+    lines.join("\n")
+}
+
+/// `-1` や `0xC0000005` のような、負の値で知られるコードに合わせる。
+fn exit_code(status: &AppStatus) -> String {
+    status
+        .exit_code
+        .map_or_else(|| UNKNOWN.to_owned(), |code| code.cast_signed().to_string())
+}
+
+fn time(time: Option<DateTime<Utc>>) -> String {
+    time.map_or_else(
+        || UNKNOWN.to_owned(),
+        |time| {
+            time.with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        },
+    )
+}
+
 fn row(process: &JavaProcess) -> [String; HEADER.len()] {
     let ports = match &process.ports {
         None => UNKNOWN.to_owned(),
@@ -53,26 +120,17 @@ fn row(process: &JavaProcess) -> [String; HEADER.len()] {
             .collect::<Vec<_>>()
             .join(","),
     };
-    let started_at = process.started_at.map_or_else(
-        || UNKNOWN.to_owned(),
-        |time| {
-            time.with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M:%S")
-                .to_string()
-        },
-    );
-    let origin = if process.managed {
-        "管理対象"
-    } else {
-        "外部起動"
+    let origin = match &process.app_id {
+        Some(id) => format!("管理対象: {id}"),
+        None => "外部起動".to_owned(),
     };
     [
         process.pid.to_string(),
         printable(&process.name),
         text(&process.java_version),
         ports,
-        started_at,
-        origin.to_owned(),
+        time(process.started_at),
+        origin,
     ]
 }
 
@@ -115,12 +173,13 @@ mod tests {
             working_directory: None,
             ports: None,
             managed: false,
+            app_id: None,
         }
     }
 
     #[test]
     fn shows_missing_values_as_unknown() {
-        let text = render(&ProcessList {
+        let text = list(&ProcessList {
             processes: vec![unknown_process()],
             unreadable_count: 3,
         });
@@ -140,7 +199,7 @@ PID  名前      バージョン  ポート  起動時刻  区分
     fn replaces_control_characters() {
         let mut process = unknown_process();
         process.command = Some("java \u{1b}[2J\nx".to_owned());
-        let text = render(&ProcessList {
+        let text = list(&ProcessList {
             processes: vec![process],
             unreadable_count: 0,
         });
@@ -149,7 +208,7 @@ PID  名前      バージョン  ポート  起動時刻  区分
 
     #[test]
     fn reports_empty_list() {
-        let text = render(&ProcessList {
+        let text = list(&ProcessList {
             processes: vec![],
             unreadable_count: 0,
         });
