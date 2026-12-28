@@ -6,10 +6,11 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::windows::named_pipe::NamedPipeServer,
     sync::mpsc,
-    time::{Instant, sleep, timeout},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 
 use crate::{
+    client::{Client, ClientError},
     pipe::create_server,
     protocol::{DaemonInfo, Method, PROTOCOL_VERSION, Request, Response},
 };
@@ -53,15 +54,26 @@ pub async fn serve(pipe_name: &str) -> io::Result<ServeOutcome> {
     }
 }
 
-/// 最初のパイプを作り、唯一の常駐プロセスになる。直前のプロセスが終了中の場合に備えて少し待つ。
+/// 最初のパイプを作り、唯一の常駐プロセスになる。
+///
+/// 名前が使用中でも応答がなければ、直前のプロセスが終了中とみなして少し待つ。応答があれば
+/// すぐに譲る。待ち続けると、相手が停止された直後に後を継いでしまう。
 async fn claim(pipe_name: &str) -> io::Result<Option<NamedPipeServer>> {
     let deadline = Instant::now() + CLAIM_TIMEOUT;
+    let existing = Client::new(pipe_name);
     loop {
         match create_server(pipe_name, true) {
             Ok(server) => return Ok(Some(server)),
             Err(e) if e.kind() != io::ErrorKind::PermissionDenied => return Err(e),
-            Err(_) if Instant::now() >= deadline => return Ok(None),
-            Err(_) => sleep(Duration::from_millis(50)).await,
+            Err(_) => {}
+        }
+        // 応答があれば、バージョン違いなどのエラーでも相手は動いている。
+        match timeout_at(deadline, existing.ping()).await {
+            Err(_) | Ok(Ok(_) | Err(ClientError::ProtocolMismatch | ClientError::AccessDenied)) => {
+                return Ok(None);
+            }
+            Ok(Err(_)) if Instant::now() >= deadline => return Ok(None),
+            Ok(Err(_)) => sleep(Duration::from_millis(50)).await,
         }
     }
 }

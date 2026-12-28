@@ -1,0 +1,163 @@
+use std::{
+    collections::HashSet,
+    process::{Command, Output},
+    sync::{
+        Once,
+        atomic::{AtomicU32, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::Value;
+
+/// テストごとに別の常駐プロセスを使い、終了時に必ず停止する。
+struct Sandbox {
+    pipe: String,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        static BUILD: Once = Once::new();
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        // cargo testは別パッケージの実行ファイルを作らないため、ここで用意する。
+        BUILD.call_once(|| {
+            let status = Command::new(env!("CARGO"))
+                .args(["build", "--package", "java-managerd"])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        });
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        Self {
+            pipe: format!(
+                r"\\.\pipe\java-manager-cli-test-{}-{id}",
+                std::process::id()
+            ),
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_java-manager"));
+        command.args(args).env("JAVA_MANAGER_PIPE", &self.pipe);
+        command
+    }
+
+    /// 出力を取り込みながら実行する。常駐プロセスが出力の口を引き継ぐと、ここで止まる。
+    fn run(&self, args: &[&str]) -> Output {
+        let mut command = self.command(args);
+        let (done, result) = mpsc::channel();
+        thread::spawn(move || done.send(command.output()));
+        result
+            .recv_timeout(Duration::from_secs(20))
+            .expect("CLI did not return")
+            .unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let output = self.run(args);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = self.command(&["daemon", "stop"]).output();
+    }
+}
+
+#[test]
+fn first_ping_with_captured_output_returns() {
+    let sandbox = Sandbox::new();
+    let info = sandbox.json(&["ping", "--json"]);
+    assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(info["protocol"], 1);
+    assert!(info["pid"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn concurrent_pings_share_one_daemon() {
+    let sandbox = Sandbox::new();
+    let pids: HashSet<u64> = thread::scope(|scope| {
+        let runs: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| sandbox.json(&["ping", "--json"])["pid"].as_u64().unwrap()))
+            .collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+    assert_eq!(pids.len(), 1, "{pids:?}");
+}
+
+/// 同時起動で負けた常駐プロセスが、停止後に後を継いではならない。
+#[test]
+fn stop_after_concurrent_start_stays_stopped() {
+    let sandbox = Sandbox::new();
+    thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| sandbox.json(&["ping", "--json"]));
+        }
+    });
+    assert_eq!(sandbox.json(&["daemon", "stop", "--json"])["stopped"], true);
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        sandbox.json(&["daemon", "stop", "--json"])["stopped"],
+        false
+    );
+}
+
+#[test]
+fn daemon_survives_and_keeps_pid() {
+    let sandbox = Sandbox::new();
+    let first = sandbox.json(&["ping", "--json"]);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(first, sandbox.json(&["ping", "--json"]));
+}
+
+#[test]
+fn stop_then_ping_starts_new_daemon() {
+    let sandbox = Sandbox::new();
+    let mut previous = sandbox.json(&["ping", "--json"])["pid"].clone();
+    for _ in 0..5 {
+        let stopped = sandbox.json(&["daemon", "stop", "--json"]);
+        assert_eq!(stopped["stopped"], true);
+        assert_eq!(stopped["pid"], previous);
+        let next = sandbox.json(&["ping", "--json"])["pid"].clone();
+        assert_ne!(next, previous);
+        previous = next;
+    }
+}
+
+#[test]
+fn stop_when_not_running_does_not_start_daemon() {
+    let sandbox = Sandbox::new();
+    for _ in 0..2 {
+        assert_eq!(
+            sandbox.json(&["daemon", "stop", "--json"])["stopped"],
+            false
+        );
+    }
+}
+
+#[test]
+fn failure_is_reported_as_json_with_exit_code_1() {
+    let sandbox = Sandbox {
+        pipe: r"\\.\pipe\".to_owned() + &"x".repeat(300),
+    };
+    let started = Instant::now();
+    let output = sandbox.run(&["ping", "--json"]);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "すぐに失敗すること"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["error"]["code"], "start_failed");
+    assert!(!reply["error"]["message"].as_str().unwrap().is_empty());
+}
+
+#[test]
+fn invalid_argument_exits_2() {
+    let output = Sandbox::new().run(&["unknown"]);
+    assert_eq!(output.status.code(), Some(2));
+}
