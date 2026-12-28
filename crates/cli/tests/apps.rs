@@ -30,6 +30,8 @@ public class App {
                 System.out.print(block);
                 System.err.print(block);
             }
+            System.out.println();
+            System.err.println();
             System.out.println("stdout-after");
             System.err.println("stderr-after");
             Thread.sleep(120_000);
@@ -287,6 +289,12 @@ fn rotates_both_streams_while_daemon_is_stopped_and_keeps_previous_run() {
         assert!(bytes.starts_with(format!("{stream}-before\r\n").as_bytes()));
     }
     assert!(!is_running(daemon));
+    let tail = sandbox.json(&["logs", "app", "--tail", "1"]);
+    assert_eq!(tail["appId"], "app");
+    assert_eq!(tail["stdout"]["lines"], json!(["stdout-after"]));
+    assert_eq!(tail["stderr"]["lines"], json!(["stderr-after"]));
+    assert_eq!(tail["stdout"]["truncated"], true);
+    assert_eq!(tail["stderr"]["truncated"], true);
     assert_eq!(sandbox.json(&["status", "app"])["pid"], first["pid"]);
     sandbox.json(&["stop", "app", "--force"]);
     sandbox.register(&[("app", &["quick"])]);
@@ -299,6 +307,10 @@ fn rotates_both_streams_while_daemon_is_stopped_and_keeps_previous_run() {
             .ok()
             .filter(|text| text.contains("done"))
     });
+    let next = sandbox.json(&["logs", "app", "--tail", "1"]);
+    assert_ne!(next["runId"], tail["runId"]);
+    assert_eq!(next["stdout"]["lines"], json!(["done"]));
+    assert_eq!(next["stderr"]["lines"], json!([]));
 }
 
 #[test]
@@ -422,6 +434,20 @@ fn overview_covers_registered_and_external() {
     });
 
     let apps = seen["apps"].as_array().unwrap();
+    let cli = sandbox.json(&["list", "--all"]);
+    assert_eq!(cli["apps"], seen["apps"]);
+    assert_eq!(cli["configError"], seen["configError"]);
+    assert!(
+        cli["external"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|process| process["pid"] == external.0.id())
+    );
+    let empty_log = sandbox.json(&["logs", "other"]);
+    assert_eq!(empty_log["runId"], Value::Null);
+    assert_eq!(empty_log["stdout"]["lines"], json!([]));
+    sandbox.error(&["logs", "missing"], "app_not_found");
     let ids: Vec<_> = apps.iter().map(|app| app["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["other", "app", "typo"], "登録した順");
     assert_eq!(apps[0]["state"], "stopped");

@@ -78,7 +78,7 @@ fn first_ping_with_captured_output_returns() {
     let sandbox = Sandbox::new();
     let info = sandbox.json(&["ping", "--json"]);
     assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(info["protocol"], 5);
+    assert_eq!(info["protocol"], 6);
     assert!(info["pid"].as_u64().unwrap() > 0);
 }
 
@@ -178,7 +178,57 @@ fn failure_is_reported_as_json_with_exit_code_1() {
 }
 
 #[test]
+fn denied_pipe_access_is_reported_as_json() {
+    let sandbox = Sandbox::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _runtime = runtime.enter();
+    // クライアントから書き込み専用のパイプでは、双方向の接続が拒否される。
+    let _pipe = tokio::net::windows::named_pipe::ServerOptions::new()
+        .access_outbound(false)
+        .first_pipe_instance(true)
+        .create(&sandbox.pipe)
+        .unwrap();
+    let output = sandbox.run(&["ping", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["error"]["code"], "access_denied");
+}
+
+#[test]
 fn invalid_argument_exits_2() {
     let output = Sandbox::new().run(&["unknown"]);
     assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(!output.stderr.is_empty());
+}
+
+#[test]
+fn json_usage_errors_are_parseable_and_do_not_start_the_daemon() {
+    let sandbox = Sandbox::new();
+    for args in [
+        &["--json", "unknown"][..],
+        &["logs", "app", "--tail", "0", "--json"],
+        &["logs", "app", "--tail", "1001", "--json"],
+        &["start", "../other", "--json"],
+        &["stop", "--pid", "0", "--json"],
+        &["stop", "--json"],
+    ] {
+        let output = sandbox.run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?} {output:?}");
+        assert!(output.stderr.is_empty(), "{args:?} {output:?}");
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["error"]["code"], "invalid_arguments");
+        assert!(!reply["error"]["message"].as_str().unwrap().is_empty());
+    }
+    assert_eq!(
+        sandbox.json(&["daemon", "stop", "--json"])["stopped"],
+        false
+    );
+    let help = sandbox.run(&["--json", "logs", "--help"]);
+    assert!(help.status.success());
+    assert!(String::from_utf8(help.stdout).unwrap().contains("--tail"));
 }

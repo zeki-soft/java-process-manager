@@ -150,6 +150,7 @@ async fn respond(manager: &Manager, line: &[u8]) -> (Vec<u8>, bool) {
         Method::Stop { id, force } => reply(manager.stop(&id, force).await),
         Method::Restart { id } => reply(manager.restart(&id).await),
         Method::Status { id } => reply(manager.status(&id)),
+        Method::Logs { id, lines } => reply(manager.logs(&id, lines).await),
         Method::StopExternal { pid, started_at } => {
             reply(manager.stop_external(pid, started_at).await)
         }

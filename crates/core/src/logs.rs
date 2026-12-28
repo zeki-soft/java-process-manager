@@ -25,6 +25,7 @@ pub(crate) use capture::{DEFAULT_DAYS, launch_collector, prune};
 const LEGACY: &str = "legacy";
 const PAGE_BYTES: u64 = 64 * 1024;
 const MAX_RUNS: usize = 50;
+pub const MAX_TAIL_LINES: u16 = 1000;
 
 pub(crate) fn status_files(paths: &Paths, id: &str, run: Option<&str>) -> (PathBuf, PathBuf) {
     match run.filter(|run| run_at(run).is_some()) {
@@ -95,6 +96,23 @@ pub struct Page {
     end: u64,
     size: u64,
     warning: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogTail {
+    pub app_id: String,
+    pub run_id: Option<String>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub stdout: StreamTail,
+    pub stderr: StreamTail,
+    pub warning: Option<String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub struct StreamTail {
+    pub lines: Vec<String>,
+    pub truncated: bool,
 }
 
 fn run_at(id: &str) -> Option<DateTime<Utc>> {
@@ -213,6 +231,101 @@ pub fn runs(paths: &Paths, id: &str) -> io::Result<Vec<Run>> {
     Ok(runs)
 }
 
+/// 画面で「最新の起動」を選んだときと同じ履歴から、両方の出力を読む。
+pub(crate) fn tail(paths: &Paths, id: &str, limit: u16) -> io::Result<LogTail> {
+    let mut result = LogTail {
+        app_id: id.to_owned(),
+        run_id: None,
+        started_at: None,
+        stdout: StreamTail::default(),
+        stderr: StreamTail::default(),
+        warning: None,
+    };
+    let Some(run) = runs(paths, id)?.into_iter().next() else {
+        return Ok(result);
+    };
+    if run.id == LEGACY {
+        let (stdout, stderr) = paths.logs(id);
+        result.stdout = read_tail([stdout], limit)?;
+        result.stderr = read_tail([stderr], limit)?;
+    } else {
+        let folder = run_dir(paths, id, &run.id)?;
+        result.stdout = tail_stream(&folder, Stream::Stdout, limit)?;
+        result.stderr = tail_stream(&folder, Stream::Stderr, limit)?;
+        result.warning = run_warning(&folder);
+    }
+    result.run_id = Some(run.id);
+    result.started_at = run.started_at;
+    Ok(result)
+}
+
+fn tail_stream(folder: &Path, stream: Stream, limit: u16) -> io::Result<StreamTail> {
+    let files = segments(folder, stream)?;
+    let newest_sealed = |files: &[(Segment, PathBuf, SystemTime)]| {
+        files.iter().rev().find_map(|(segment, _, _)| segment.part)
+    };
+    let previous = newest_sealed(&files);
+    let tail = read_tail(files.into_iter().rev().map(|(_, path, _)| path), limit)?;
+    // 読み取り中に分割された場合、移動したファイルも含めて読み直す。
+    let files = segments(folder, stream)?;
+    if newest_sealed(&files) == previous {
+        Ok(tail)
+    } else {
+        read_tail(files.into_iter().rev().map(|(_, path, _)| path), limit)
+    }
+}
+
+fn read_tail(
+    newest_first: impl IntoIterator<Item = PathBuf>,
+    limit: u16,
+) -> io::Result<StreamTail> {
+    let mut pieces = Vec::new();
+    let mut remaining = PAGE_BYTES;
+    let mut truncated = false;
+    for path in newest_first {
+        let file = ordinary(&path, false).and_then(|_| File::open(&path));
+        let mut file = match file {
+            Ok(file) => file,
+            // 分割や保存期間の整理で、一覧を読んだ後に消える場合がある。
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let size = file.metadata()?.len();
+        let start = size.saturating_sub(remaining);
+        truncated = start > 0;
+        if remaining > 0 && size > 0 {
+            file.seek(SeekFrom::Start(start))?;
+            let mut bytes = Vec::new();
+            file.take(size - start).read_to_end(&mut bytes)?;
+            remaining -= bytes.len() as u64;
+            pieces.push(bytes);
+        }
+        if truncated {
+            break;
+        }
+    }
+    let bytes: Vec<u8> = pieces.into_iter().rev().flatten().collect();
+    let text = decode(&bytes, truncated);
+    let mut lines: Vec<_> = text
+        .lines()
+        .rev()
+        .take(usize::from(limit))
+        .map(str::to_owned)
+        .collect();
+    lines.reverse();
+    Ok(StreamTail { lines, truncated })
+}
+
+fn run_warning(folder: &Path) -> Option<String> {
+    Stream::ALL
+        .into_iter()
+        .any(|stream| folder.join(format!("{}.error", stream.name())).is_file())
+        .then(|| {
+            "ログの保存中にエラーが発生しました。一部の出力が保存されていない可能性があります。"
+                .to_owned()
+        })
+}
+
 /// ファイル名や絶対パスはフロントエンドから受け取らない。
 pub fn page(
     paths: &Paths,
@@ -250,13 +363,7 @@ pub fn page(
     }
     let folder = run_dir(paths, id, run)?;
     let files = segments(&folder, stream)?;
-    let warning = Stream::ALL
-        .into_iter()
-        .any(|stream| folder.join(format!("{}.error", stream.name())).is_file())
-        .then(|| {
-            "ログの保存中にエラーが発生しました。一部の出力が保存されていない可能性があります。"
-                .to_owned()
-        });
+    let warning = run_warning(&folder);
     let may_start_mid_char = part.map_or_else(
         || files.iter().any(|(file, _, _)| file.part.is_some()),
         |part| part > 0,
@@ -349,6 +456,36 @@ fn decode(data: &[u8], may_start_mid_char: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tail_joins_segments_before_decoding_and_uses_latest_run() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::in_folder(temp.path());
+        let dir = paths.logs_dir().join("runs/app/0001890000000000");
+        fs::create_dir_all(&dir).unwrap();
+        let first = "古い\r\n境".as_bytes();
+        let (sealed, active) = first.split_at(first.len() - 1);
+        fs::write(dir.join("stdout-0000000000.log"), sealed).unwrap();
+        fs::write(
+            dir.join("stdout.log"),
+            [active, "界\r\n最新\r\n".as_bytes()].concat(),
+        )
+        .unwrap();
+        fs::write(dir.join("stderr.log"), "エラー\n\n").unwrap();
+        fs::write(paths.logs("app").0, "更新前").unwrap();
+
+        let recent = tail(&paths, "app", 2).unwrap();
+        assert_eq!(recent.run_id.as_deref(), Some("0001890000000000"));
+        assert_eq!(recent.stdout.lines, ["境界", "最新"]);
+        assert_eq!(recent.stderr.lines, ["エラー", ""]);
+        assert!(!recent.stdout.truncated);
+
+        fs::write(paths.logs("legacy-app").0, "更新前").unwrap();
+        let legacy = tail(&paths, "legacy-app", 5).unwrap();
+        assert_eq!(legacy.run_id.as_deref(), Some(LEGACY));
+        assert_eq!(legacy.stdout.lines, ["更新前"]);
+        assert!(legacy.stderr.lines.is_empty());
+    }
 
     #[test]
     fn reads_bounded_pages_and_keeps_legacy_logs_separate() {

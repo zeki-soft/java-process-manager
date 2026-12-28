@@ -14,6 +14,7 @@ use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED};
 use crate::{
     apps::{AppStatus, Overview, StoppedProcess},
     java::ProcessList,
+    logs::LogTail,
     pipe::default_pipe_name,
     protocol::{DaemonInfo, Method, PROTOCOL_VERSION, Request, Response},
 };
@@ -113,6 +114,14 @@ impl Client {
 
     pub async fn status(&self, id: &str) -> Result<AppStatus, ClientError> {
         self.request(Method::Status { id: id.to_owned() }).await
+    }
+
+    pub async fn logs(&self, id: &str, lines: u16) -> Result<LogTail, ClientError> {
+        self.request(Method::Logs {
+            id: id.to_owned(),
+            lines,
+        })
+        .await
     }
 
     /// 管理対象ではないJavaを強制終了する。`started_at` は一覧で確認した値を渡す。

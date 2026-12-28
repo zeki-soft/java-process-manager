@@ -4,7 +4,7 @@ mod config;
 mod output;
 mod state;
 
-pub(crate) use config::is_valid_id;
+pub use config::is_valid_id;
 
 use std::{
     collections::HashMap,
@@ -194,6 +194,31 @@ impl Manager {
             name: config.name.unwrap_or_else(|| id.to_owned()),
             ..self.blank_status(id)
         })
+    }
+
+    pub async fn logs(&self, id: &str, lines: u16) -> Result<logs::LogTail, AppError> {
+        if !is_valid_id(id) || !(1..=logs::MAX_TAIL_LINES).contains(&lines) {
+            return Err(AppError::new(
+                "invalid_arguments",
+                format!(
+                    "アプリIDと1〜{}の行数を指定してください",
+                    logs::MAX_TAIL_LINES
+                ),
+            ));
+        }
+        self.status(id)?;
+        let (paths, app_id) = (self.paths.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || logs::tail(&paths, &app_id, lines))
+            .await
+            .map_err(|error| AppError::new("log_read_failed", error.to_string()))?
+            .map_err(|error| {
+                let code = if error.kind() == io::ErrorKind::PermissionDenied {
+                    "access_denied"
+                } else {
+                    "log_read_failed"
+                };
+                AppError::new(code, format!("アプリ「{id}」のログを読めません: {error}"))
+            })
     }
 
     pub(crate) fn prune_logs(&self) {
