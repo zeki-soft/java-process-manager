@@ -1,5 +1,6 @@
 //! 常駐プロセスを操作するCLI。
 
+mod mcp;
 mod text;
 
 use std::{
@@ -73,6 +74,8 @@ enum Command {
     /// 常駐プロセスを操作する
     #[command(subcommand)]
     Daemon(DaemonCommand),
+    /// ローカル専用の stdio MCP サーバーとして起動する
+    Mcp(mcp::McpArgs),
 }
 
 #[derive(Args)]
@@ -149,6 +152,9 @@ async fn main() -> ExitCode {
             return ExitCode::from(code);
         }
     };
+    if let Command::Mcp(mcp_args) = cli.command {
+        return mcp::serve(mcp_args).await;
+    }
     match run(cli.command, cli.json).await {
         Ok((value, text)) => {
             let written = if cli.json {
@@ -239,7 +245,7 @@ async fn run(command: Command, json: bool) -> Result<Success, Failure> {
             let app_id = app_id.expect("clapが、app_idかpidのどちらかを必須にしている");
             app(client.stop(&app_id, force).await?)
         }
-        Command::Daemon(_) => unreachable!("上で処理済み"),
+        Command::Daemon(_) | Command::Mcp(_) => unreachable!("上で処理済み"),
     }
 }
 
