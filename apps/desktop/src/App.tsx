@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AppTable } from "./AppTable";
-import type { AppOverview } from "./backend";
+import { type AppOverview, fetchAutostart, setAutostart, toBackendError } from "./backend";
 import { ExternalTable } from "./ExternalTable";
 import { LogDialog } from "./LogDialog";
 import { SettingsDialog } from "./SettingsDialog";
@@ -16,16 +16,62 @@ export default function App() {
   const { overview, updatedAt, connection, refresh, connect } = useOverview();
   const [logApp, setLogApp] = useState<AppOverview | null>(null);
   const [settings, setSettings] = useState<{ app: AppOverview | null } | null>(null);
+  const [autostart, setAutostartState] = useState<boolean | null>(null);
+  const [autostartBusy, setAutostartBusy] = useState(false);
+  const [autostartError, setAutostartError] = useState<string | null>(null);
   const disabled = connection.state !== "connected";
+
+  useEffect(() => {
+    let active = true;
+    void fetchAutostart()
+      .then((value) => {
+        if (active && typeof value === "boolean") setAutostartState(value);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const toggleAutostart = async (next: boolean) => {
+    setAutostartBusy(true);
+    setAutostartError(null);
+    try {
+      const saved = await setAutostart(next);
+      setAutostartState(saved);
+    } catch (error) {
+      setAutostartError(toBackendError(error).message);
+    } finally {
+      setAutostartBusy(false);
+    }
+  };
 
   return (
     <main>
       <header>
         <h1>Java Process Manager</h1>
-        <span role="status" className={`state ${connection.state}`}>
-          {LABELS[connection.state]}
-        </span>
+        <div className="header-controls">
+          {autostart !== null && (
+            <label className="autostart-toggle">
+              <input
+                type="checkbox"
+                checked={autostart}
+                disabled={autostartBusy}
+                onChange={(event) => void toggleAutostart(event.target.checked)}
+              />
+              ログオン時に自動起動
+            </label>
+          )}
+          <span role="status" className={`state ${connection.state}`}>
+            {LABELS[connection.state]}
+          </span>
+        </div>
       </header>
+      {autostartError && (
+        <div className="notice" role="alert">
+          <p>{autostartError}</p>
+        </div>
+      )}
 
       {connection.state === "disconnected" && (
         <div className="notice">

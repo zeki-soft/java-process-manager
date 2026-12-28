@@ -1,6 +1,7 @@
 //! 管理画面とシステムトレイ。Javaアプリの管理は常駐プロセスに委ねる。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod log_commands;
 mod settings_commands;
 mod tray;
@@ -106,6 +107,24 @@ async fn stop_external(
     Ok(client.stop_external(pid, started_at).await?)
 }
 
+#[tauri::command]
+fn autostart_status() -> Result<bool, CommandError> {
+    autostart::is_enabled().map_err(|error| CommandError {
+        code: "autostart_error".to_owned(),
+        message: format!("自動起動の設定を確認できません: {error}"),
+    })
+}
+
+#[tauri::command]
+fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, CommandError> {
+    let state = autostart::set_enabled(enabled).map_err(|error| CommandError {
+        code: "autostart_error".to_owned(),
+        message: format!("自動起動の設定を保存できません: {error}"),
+    })?;
+    let _ = app.run_on_main_thread(move || tray::set_autostart_checked(state));
+    Ok(state)
+}
+
 fn main() {
     let mut context = tauri::generate_context!();
     // 明示的に分離した開発環境ごとに1つのGUIを許す。
@@ -125,7 +144,22 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(tray::Shared::default())
-        .setup(|app| tray::setup(app.handle()))
+        .setup(|app| {
+            tray::setup(app.handle())?;
+            let minimized = std::env::args().any(|arg| arg == autostart::MINIMIZED_ARG);
+            if minimized {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(client) = Client::for_current_user() {
+                        let _ = launch::ensure_running(&client).await;
+                        let _ = tray::refresh(&handle).await;
+                    }
+                });
+            } else {
+                tray::show_window(app.handle());
+            }
+            Ok(())
+        })
         .on_menu_event(|app, event| tray::menu_event(app, event.id().as_ref()))
         .on_tray_icon_event(|app, event| {
             if let TrayIconEvent::Click {
@@ -163,6 +197,8 @@ fn main() {
             settings_commands::delete_app_settings,
             settings_commands::pick_app_path,
             settings_commands::inspect_git,
+            autostart_status,
+            set_autostart,
         ])
         .build(context)
         .expect("GUIを起動できませんでした")

@@ -95,6 +95,10 @@ struct StopArgs {
 
 #[derive(Subcommand)]
 enum DaemonCommand {
+    /// 常駐プロセスを起動する（既に動いていればそのまま接続情報を返す）
+    Start,
+    /// 常駐プロセスが動いているか確認する（動いていなくても起動しない）
+    Status,
     /// 常駐プロセスを停止する（起動したアプリは動き続ける）
     Stop,
 }
@@ -190,17 +194,46 @@ fn write_error_json(code: &str, message: &str) -> std::io::Result<()> {
 
 async fn run(command: Command, json: bool) -> Result<Success, Failure> {
     let client = Client::for_current_user()?;
-    if let Command::Daemon(DaemonCommand::Stop) = command {
-        return Ok(match launch::stop(&client).await? {
-            Some(info) => (
-                json!({ "stopped": true, "pid": info.pid }),
-                format!("常駐プロセスを停止しました（PID {}）", info.pid),
-            ),
-            None => (
-                json!({ "stopped": false }),
-                "常駐プロセスは動いていません".to_owned(),
-            ),
-        });
+    if let Command::Daemon(daemon) = command {
+        return match daemon {
+            DaemonCommand::Start => {
+                let info = launch::ensure_running(&client).await?;
+                let text = format!(
+                    "常駐プロセスを起動しました（バージョン {}、PID {}）",
+                    info.version, info.pid
+                );
+                success(info, text)
+            }
+            DaemonCommand::Status => match client.ping().await {
+                Ok(info) => Ok((
+                    json!({
+                        "running": true,
+                        "pid": info.pid,
+                        "version": info.version,
+                        "protocol": info.protocol
+                    }),
+                    format!(
+                        "常駐プロセスは実行中です（バージョン {}、PID {}）",
+                        info.version, info.pid
+                    ),
+                )),
+                Err(ClientError::NotRunning) => Ok((
+                    json!({ "running": false }),
+                    "常駐プロセスは動いていません".to_owned(),
+                )),
+                Err(error) => Err(error.into()),
+            },
+            DaemonCommand::Stop => Ok(match launch::stop(&client).await? {
+                Some(info) => (
+                    json!({ "stopped": true, "pid": info.pid }),
+                    format!("常駐プロセスを停止しました（PID {}）", info.pid),
+                ),
+                None => (
+                    json!({ "stopped": false }),
+                    "常駐プロセスは動いていません".to_owned(),
+                ),
+            }),
+        };
     }
 
     let info = launch::ensure_running(&client).await?;

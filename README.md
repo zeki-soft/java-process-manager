@@ -49,6 +49,27 @@ cd ../..
 
 開発中は、`apps/desktop`で`npm run tauri dev`を実行すると、画面の変更がすぐに反映されます。
 
+## 配布とインストール（Windowsインストーラー）
+
+Windows用のNSISインストーラー（`setup.exe`）をビルドするには、`apps/desktop`で次を実行します。
+
+```powershell
+cd apps/desktop
+npm ci
+npm run build:installer
+```
+
+`target/release/bundle/nsis/Java Process Manager_<version>_x64-setup.exe` が生成されます。
+
+- **インストール方式**: 管理者権限が不要なユーザー単位インストール（既定: `%LOCALAPPDATA%\Programs\Java Process Manager`）です。`java-manager-desktop.exe` と同じフォルダに `java-managerd.exe` と `java-manager.exe` が同梱されます。
+- **更新時の動作**: インストール開始前に既存の `java-manager.exe daemon stop` を自動実行して常駐プロセスを停止します。起動中のJavaアプリは動き続けます。
+- **アンインストールと設定保存方針**: Windowsの「アプリと機能」またはインストール先の `uninstall.exe` からアンインストールできます。アンインストール時は常駐プロセスを停止し、ログオン時の自動起動登録も自動で解除します。登録設定（`%APPDATA%\java-manager`）とログ・状態（`%LOCALAPPDATA%\java-manager`）は、再インストールや更新時にDPAPI保護済みの設定を引き継げるよう**残します**。設定やログも含めて完全に削除したい場合は、アンインストール後にこれら2つのフォルダを削除してください。
+
+### Windows Defender 等の配布上の注意点
+
+- **SmartScreen の警告**: コード署名のない実行ファイルやインストーラーを別PCで初めて実行すると、Windows Defender SmartScreen の警告（「Windows によって PC が保護されました」）が表示される場合があります。広く配布する場合は、EVコード署名証明書や Azure Trusted Signing 等で `java-manager-desktop.exe`、`java-managerd.exe`、`java-manager.exe` およびインストーラーへ署名してください（Tauriの `bundle.windows.signCommand` を利用できます）。
+- **バックグラウンドプロセスと誤検知**: このツールは常駐プロセス（`java-managerd.exe`）とログ収集用の補助実行ファイル（`%LOCALAPPDATA%\java-manager\log-workers\`）をバックグラウンドで起動します。社内配布等でウイルス対策ソフトが遮断する場合は、配布元のハッシュ検証・コード署名を行ったうえで運用ポリシーに従って許可を検討してください。
+
 ## 画面の使い方
 
 - **登録したアプリ**: 停止中のものも含めて表示し、起動・停止・再起動ができます。上のボタンで、状態ごとに絞り込めます。登録のしかたは「[Javaアプリの登録と操作](#javaアプリの登録と操作)」を見てください。
@@ -74,6 +95,7 @@ cd ../..
 - 右クリックメニューから、登録したアプリを起動・停止・再起動できます。「停止」は正常終了を待ちます。必要に応じて管理画面から強制終了できます。
 - アイコンにマウスを重ねると、実行中・停止・異常終了の件数を確認できます。異常終了したアプリがある間はアイコンに赤い印が付きます。実行中のアプリの異常終了や、トレイからの操作の失敗はWindowsの通知で知らせます。操作の失敗理由は管理画面で確認できます。
 - メニューの「終了」はGUIとトレイを終了します。常駐プロセスとJavaアプリは動き続け、CLIで操作できます。常駐プロセスを終了するには `java-manager.exe daemon stop` を使います。このコマンドを実行してもJavaアプリは動き続けます。
+- **ログオン時の自動起動**: 管理画面ヘッダーまたはトレイメニューの「Windowsログオン時に自動起動」でON/OFFを切り替えられます。ONにすると `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` に `--minimized` 付きで登録され、Windowsログオン時にウィンドウを開かず通知領域に常駐します。トレイアイコンからいつでも管理画面を開けます。
 
 ## CLI
 
@@ -88,7 +110,9 @@ cd ../..
 ./target/release/java-manager.exe restart my-app
 ./target/release/java-manager.exe stop my-app
 ./target/release/java-manager.exe logs my-app --tail 100 --json
-./target/release/java-manager.exe daemon stop   # 常駐プロセスを停止する
+./target/release/java-manager.exe daemon start  # 常駐プロセスを起動する
+./target/release/java-manager.exe daemon status # 常駐プロセスが動いているか確認する（起動しない）
+./target/release/java-manager.exe daemon stop   # 常駐プロセスを停止する（起動したアプリは動き続ける）
 ```
 
 `--json`を付けると、標準出力にJSONを1件返します。失敗時は`{"error":{"code":"...","message":"..."}}`の形式です。`--help`と`--version`はテキストを表示します。JSONモードでは確認を求めないため、外部起動のJavaを`stop --pid`で強制終了するには`--yes`が必要です。

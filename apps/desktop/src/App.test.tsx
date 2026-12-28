@@ -332,6 +332,21 @@ test("設定画面でGitワークツリーを検出し、別ワークツリー�
   });
 });
 
+test("Windowsログオン時の自動起動を切り替えられる", async () => {
+  let enabled = false;
+  handlers.autostart_status = () => enabled;
+  handlers.set_autostart = ({ enabled: next }) => {
+    enabled = Boolean(next);
+    return enabled;
+  };
+  await open();
+  const checkbox = screen.getByRole<HTMLInputElement>("checkbox", { name: "ログオン時に自動起動" });
+  expect(checkbox.checked).toBe(false);
+  await click(checkbox);
+  expect(calls("set_autostart")).toEqual([["set_autostart", { enabled: true }]]);
+  expect(checkbox.checked).toBe(true);
+});
+
 test("トレイで失敗した停止の理由を表示し、画面から強制終了できる", async () => {
   data.trayErrors = { api: { code: "stop_timeout", message: "トレイから停止できませんでした" } };
   handlers.stop_app = () => {
