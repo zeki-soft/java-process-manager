@@ -18,9 +18,10 @@ type Props = {
   trayErrors?: Record<string, BackendError>;
   disabled: boolean;
   refresh: () => Promise<void>;
+  showLogs: (app: AppOverview) => void;
 };
 
-export function AppTable({ apps, appsFile, trayErrors, disabled, refresh }: Props) {
+export function AppTable({ apps, appsFile, trayErrors, disabled, refresh, showLogs }: Props) {
   const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>("all");
   const [pending, setPending] = useState<Record<string, string | undefined>>({});
   const [failures, setFailures] = useState<Record<string, BackendError | undefined>>({});
@@ -81,6 +82,7 @@ export function AppTable({ apps, appsFile, trayErrors, disabled, refresh }: Prop
               pending={pending[app.id]}
               failure={pending[app.id] ? undefined : (trayErrors?.[app.id] ?? failures[app.id])}
               disabled={disabled}
+              showLogs={() => showLogs(app)}
               run={(label, operation) => void run(app.id, label, operation)}
             />
           ))}
@@ -96,10 +98,11 @@ type RowProps = {
   pending: string | undefined;
   failure: BackendError | undefined;
   disabled: boolean;
+  showLogs: () => void;
   run: (label: string, operation: () => Promise<unknown>) => void;
 };
 
-function AppRow({ app, pending, failure, disabled, run }: RowProps) {
+function AppRow({ app, pending, failure, disabled, showLogs, run }: RowProps) {
   const running = app.state === "running";
   const locked = disabled || pending !== undefined;
   const isStopFailure = failure !== undefined && STOP_FAILURES.includes(failure.code);
@@ -139,6 +142,7 @@ function AppRow({ app, pending, failure, disabled, run }: RowProps) {
         <td className="number">{formatPorts(app.ports)}</td>
         <td className="number">{running ? formatTime(app.startedAt) : "-"}</td>
         <td className="actions">
+          <button type="button" onClick={showLogs}>ログ</button>
           {running ? (
             <>
               <button

@@ -18,6 +18,7 @@ use crate::{paths::HOME_ENV, pipe::PIPE_ENV};
 pub struct AppConfig {
     pub id: String,
     pub name: Option<String>,
+    pub log_retention_days: Option<u32>,
     /// JDKまたはJREのフォルダ。省略時は `JAVA_HOME`、PATHの順に探す。
     jdk: Option<PathBuf>,
     jar: Option<PathBuf>,
@@ -37,6 +38,14 @@ impl AppConfig {
     /// 起動コマンドを組み立てる。すぐに分かる誤りは、起動する前に知らせる。
     pub fn command(&self) -> Result<Command, AppError> {
         let invalid = |message: String| invalid(format!("アプリ「{}」: {message}", self.id));
+        if self
+            .log_retention_days
+            .is_some_and(|days| !(1..=365).contains(&days))
+        {
+            return Err(invalid(
+                "logRetentionDaysは1〜365の整数にしてください".to_owned(),
+            ));
+        }
         let directory = &self.working_directory;
         if !directory.is_absolute() || !directory.is_dir() {
             return Err(invalid(format!(

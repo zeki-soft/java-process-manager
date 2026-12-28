@@ -1,6 +1,7 @@
 //! 管理画面とシステムトレイ。Javaアプリの管理は常駐プロセスに委ねる。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod log_commands;
 mod tray;
 
 use std::collections::BTreeMap;
@@ -109,6 +110,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             tray::show_window(app)
         }))
+        .plugin(tauri_plugin_dialog::init())
         .manage(tray::Shared::default())
         .setup(|app| tray::setup(app.handle()))
         .on_menu_event(|app, event| tray::menu_event(app, event.id().as_ref()))
@@ -140,6 +142,9 @@ fn main() {
             stop_app,
             restart_app,
             stop_external,
+            log_commands::log_runs,
+            log_commands::log_page,
+            log_commands::save_log_text,
         ])
         .build(context)
         .expect("GUIを起動できませんでした")

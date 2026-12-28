@@ -21,6 +21,20 @@ public class App {
         if (mode.equals("crash")) { System.err.println("設定が足りません"); System.exit(3); }
         if (mode.equals("quick")) { System.out.println("done"); return; }
         if (mode.equals("late")) { Thread.sleep(3500); System.exit(7); }
+        if (mode.equals("logs")) {
+            System.out.println("stdout-before");
+            System.err.println("stderr-before");
+            while (!Files.exists(dir.resolve("emit.txt"))) Thread.sleep(30);
+            String block = "x".repeat(65536);
+            for (int i = 0; i < 161; i++) {
+                System.out.print(block);
+                System.err.print(block);
+            }
+            System.out.println("stdout-after");
+            System.err.println("stderr-after");
+            Thread.sleep(120_000);
+            return;
+        }
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try {
                 if (mode.equals("stubborn")) Thread.sleep(60_000);
@@ -239,6 +253,52 @@ fn app_survives_daemon_and_is_adopted() {
     fs::write(sandbox.home.join("apps.json"), r#"{"apps":[]}"#).unwrap();
     assert_eq!(sandbox.json(&["stop", "app"])["stopReason"], "requested");
     assert!(sandbox.work().join("hook.txt").exists());
+}
+
+#[test]
+fn rotates_both_streams_while_daemon_is_stopped_and_keeps_previous_run() {
+    let sandbox = Sandbox::new("log-rotation");
+    sandbox.register(&[("app", &["logs"])]);
+    let first = sandbox.json(&["start", "app"]);
+    let output = PathBuf::from(first["stdoutLog"].as_str().unwrap());
+    let errors = PathBuf::from(first["stderrLog"].as_str().unwrap());
+    assert!(
+        fs::read_to_string(&output)
+            .unwrap()
+            .contains("stdout-before")
+    );
+    assert!(
+        fs::read_to_string(&errors)
+            .unwrap()
+            .contains("stderr-before")
+    );
+
+    let daemon = sandbox.json(&["daemon", "stop"])["pid"].as_u64().unwrap();
+    fs::write(sandbox.work().join("emit.txt"), []).unwrap();
+    for (active, stream) in [(&output, "stdout"), (&errors, "stderr")] {
+        wait_until(|| {
+            fs::read_to_string(active)
+                .ok()
+                .filter(|log| log.ends_with(&format!("{stream}-after\r\n")))
+        });
+        let sealed = active.with_file_name(format!("{stream}-0000000000.log"));
+        let bytes = fs::read(sealed).unwrap();
+        assert_eq!(bytes.len(), 10 * 1024 * 1024);
+        assert!(bytes.starts_with(format!("{stream}-before\r\n").as_bytes()));
+    }
+    assert!(!is_running(daemon));
+    assert_eq!(sandbox.json(&["status", "app"])["pid"], first["pid"]);
+    sandbox.json(&["stop", "app", "--force"]);
+    sandbox.register(&[("app", &["quick"])]);
+    let second = sandbox.json(&["start", "app"]);
+    assert_ne!(first["stdoutLog"], second["stdoutLog"]);
+    assert!(fs::read_to_string(output).unwrap().contains("stdout-after"));
+    let current = PathBuf::from(second["stdoutLog"].as_str().unwrap());
+    wait_until(|| {
+        fs::read_to_string(&current)
+            .ok()
+            .filter(|text| text.contains("done"))
+    });
 }
 
 #[test]

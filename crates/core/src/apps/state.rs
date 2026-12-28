@@ -20,6 +20,8 @@ pub enum Record {
         created: u64,
         /// 停止を頼んだか。頼んだ後の終了は、終了コードによらず異常ではない。
         stop_requested: Option<StopReason>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        log_run: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     Exited {
@@ -27,7 +29,17 @@ pub enum Record {
         exit_code: Option<u32>,
         exited_at: Option<DateTime<Utc>>,
         reason: StopReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        log_run: Option<String>,
     },
+}
+
+impl Record {
+    pub fn log_run(&self) -> Option<&str> {
+        match self {
+            Self::Running { log_run, .. } | Self::Exited { log_run, .. } => log_run.as_deref(),
+        }
+    }
 }
 
 pub fn load(file: &Path) -> io::Result<Records> {
@@ -70,6 +82,7 @@ mod tests {
             pid: 7,
             created: u64::MAX,
             stop_requested: Some(StopReason::Requested),
+            log_run: None,
         };
         let records = Records::from([("app".to_owned(), record)]);
         save(&file, &records).unwrap();

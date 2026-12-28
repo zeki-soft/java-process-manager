@@ -78,7 +78,7 @@ fn first_ping_with_captured_output_returns() {
     let sandbox = Sandbox::new();
     let info = sandbox.json(&["ping", "--json"]);
     assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(info["protocol"], 4);
+    assert_eq!(info["protocol"], 5);
     assert!(info["pid"].as_u64().unwrap() > 0);
 }
 

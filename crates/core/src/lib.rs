@@ -4,6 +4,7 @@ pub mod apps;
 pub mod client;
 pub mod java;
 pub mod launch;
+pub mod logs;
 pub mod paths;
 pub mod pipe;
 pub mod process;

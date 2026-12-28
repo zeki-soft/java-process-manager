@@ -47,10 +47,18 @@ impl Paths {
 
     /// アプリの標準出力と標準エラー出力。
     pub fn logs(&self, id: &str) -> (PathBuf, PathBuf) {
-        let logs = self.data.join("logs");
+        let logs = self.logs_dir();
         (
             logs.join(format!("{id}.out.log")),
             logs.join(format!("{id}.err.log")),
         )
+    }
+
+    pub fn logs_dir(&self) -> PathBuf {
+        self.data.join("logs")
+    }
+
+    pub(crate) fn log_workers(&self) -> PathBuf {
+        self.data.join("log-workers")
     }
 }

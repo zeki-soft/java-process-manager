@@ -34,6 +34,7 @@ export function ExternalTable({ processes, disabled, refresh }: Props) {
     <div className="box">
       <p className="warning">
         このツールで起動したものではありません。止めると、保存していないデータが失われることがあります。
+        外部起動のJavaの標準出力と標準エラーは取得できません。
       </p>
       {failure && (
         <pre role="alert" className="failure">

@@ -89,6 +89,57 @@ button:disabled {
   color: var(--muted);
 }
 
+.log-dialog {
+  box-sizing: border-box;
+  width: min(56rem, calc(100% - 2rem));
+  max-width: none;
+}
+
+.log-dialog h2 {
+  margin: 0;
+}
+
+.log-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-block: 0.75rem;
+}
+
+.log-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.log-controls select {
+  max-width: 100%;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+}
+
+.log-controls .filters {
+  margin: 0;
+}
+
+.console-output {
+  box-sizing: border-box;
+  height: min(48vh, 25rem);
+  min-height: 8rem;
+  overflow: auto;
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  white-space: pre;
+  font: 0.875rem/1.55 Consolas, monospace;
+}
+
 .empty code {
   display: block;
   margin-top: 0.5rem;

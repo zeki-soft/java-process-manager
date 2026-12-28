@@ -22,6 +22,7 @@ const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(1);
+const LOG_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServeOutcome {
@@ -38,8 +39,14 @@ pub async fn serve(pipe_name: &str, paths: Paths) -> io::Result<ServeOutcome> {
     // 前の常駐プロセスが確実に終わってから記録を読む。
     let manager = Arc::new(Manager::load(paths)?);
     let (stop, mut stopped) = mpsc::channel(1);
+    let mut maintenance = tokio::time::interval(LOG_MAINTENANCE_INTERVAL);
+    maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            _ = maintenance.tick() => {
+                let manager = manager.clone();
+                tokio::task::spawn_blocking(move || manager.prune_logs());
+            }
             connected = server.connect() => {
                 // 名前が一瞬でも消えないよう、次のパイプを作ってから現在の接続を手放す。
                 let next = create_server(pipe_name, false)?;
