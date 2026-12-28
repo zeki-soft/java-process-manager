@@ -221,9 +221,15 @@ pub fn refresh_recorded(recorded: &GitInfo, working_directory: Option<&Path>) ->
     }
 }
 
-/// Windowsでのパス比較（大文字・小文字と末尾の区切りを吸収する）。
+/// Windowsでのパス比較（大文字・小文字、末尾の区切り、8.3短縮パスを吸収する）。
 pub fn same_path(left: &str, right: &str) -> bool {
-    normalize_for_compare(left) == normalize_for_compare(right)
+    if normalize_for_compare(left) == normalize_for_compare(right) {
+        return true;
+    }
+    let left_canon = normalize_existing(Path::new(left));
+    let right_canon = normalize_existing(Path::new(right));
+    normalize_for_compare(&display_path(&left_canon))
+        == normalize_for_compare(&display_path(&right_canon))
 }
 
 fn normalize_for_compare(path: &str) -> String {
