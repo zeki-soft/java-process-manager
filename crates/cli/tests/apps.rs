@@ -113,7 +113,12 @@ impl Sandbox {
                 json!({
                     "id": id, "name": format!("{id} app"), "jdk": jdk(),
                     "classpath": ["."], "mainClass": "App", "args": args,
-                    "jvmOptions": ["-Dmode=test", "-Xmx64m"],
+                    "jvmOptions": [
+                        "-Dmode=test",
+                        "-Dstdout.encoding=UTF-8",
+                        "-Dstderr.encoding=UTF-8",
+                        "-Xmx64m"
+                    ],
                     "workingDirectory": self.work(), "env": { "GREETING": "hello world" },
                 })
             })
