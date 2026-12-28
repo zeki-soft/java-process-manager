@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::{
-    java::{self, ProcessList},
+    java::{self, JavaProcess, ProcessList},
     paths::Paths,
     process::ProcessHandle,
 };
@@ -93,6 +93,32 @@ pub struct AppStatus {
 pub struct StoppedProcess {
     pub stopped: bool,
     pub pid: u32,
+}
+
+/// 画面に出す内容。1回の調査の結果なので、互いに食い違わない。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Overview {
+    /// 登録した順。登録を消しても動いているアプリは末尾に加える。
+    pub apps: Vec<AppOverview>,
+    /// 管理対象ではないJava。
+    pub external: Vec<JavaProcess>,
+    pub unreadable_count: usize,
+    pub apps_file: String,
+    /// どのアプリのものか分からない、設定の誤り。
+    pub config_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppOverview {
+    #[serde(flatten)]
+    pub status: AppStatus,
+    pub working_directory: Option<String>,
+    /// 待ち受け中のTCPポート。調べられなければ `None`。
+    pub ports: Option<Vec<u16>>,
+    /// この登録では起動できない理由。
+    pub config_error: Option<String>,
 }
 
 /// アプリの管理。常駐プロセスに1つだけ置く。
@@ -201,6 +227,64 @@ impl Manager {
             process.managed = process.app_id.is_some();
         }
         Ok(list)
+    }
+
+    pub async fn overview(&self) -> io::Result<Overview> {
+        let list = self.list().await?;
+        let (managed, external): (Vec<_>, Vec<_>) = list
+            .processes
+            .into_iter()
+            .partition(|process| process.managed);
+        let file = self.paths.apps_file();
+        let (summaries, config_error) = match config::summaries(&file) {
+            Ok(result) => result,
+            Err(e) => (Vec::new(), Some(e.message)),
+        };
+
+        let inner = self.refreshed();
+        let entry = |status: AppStatus, working_directory: Option<String>, config_error| {
+            let process = managed
+                .iter()
+                .find(|process| Some(process.pid) == status.pid);
+            AppOverview {
+                working_directory: working_directory
+                    .or_else(|| process.and_then(|process| process.working_directory.clone())),
+                ports: match (process, status.state) {
+                    (Some(process), _) => process.ports.clone(),
+                    // 起動した直後で、まだJavaとして見つからない。
+                    (None, AppState::Running) => None,
+                    (None, _) => Some(Vec::new()),
+                },
+                config_error,
+                status,
+            }
+        };
+        let mut apps: Vec<AppOverview> = summaries
+            .into_iter()
+            .map(|summary| {
+                let mut status = match inner.records.get(&summary.id) {
+                    Some(record) => self.describe(&summary.id, record),
+                    None => self.blank_status(&summary.id),
+                };
+                // 動いていない間に名前を変えたら、すぐに反映する。
+                if status.state != AppState::Running {
+                    status.name = summary.name.unwrap_or(summary.id);
+                }
+                entry(status, summary.working_directory, summary.error)
+            })
+            .collect();
+        for (id, record) in &inner.records {
+            if inner.handles.contains_key(id) && apps.iter().all(|app| app.status.id != *id) {
+                apps.push(entry(self.describe(id, record), None, None));
+            }
+        }
+        Ok(Overview {
+            apps,
+            external,
+            unreadable_count: list.unreadable_count,
+            apps_file: file.to_string_lossy().into_owned(),
+            config_error,
+        })
     }
 
     /// 管理対象ではないJavaを強制終了する。PIDの再利用で別のプロセスを止めないよう、

@@ -326,6 +326,71 @@ fn explains_configuration_mistakes() {
     assert!(message.contains("app"), "{message}");
 }
 
+fn overview(sandbox: &Sandbox) -> Value {
+    let client = java_manager_core::client::Client::new(sandbox.pipe.as_str());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    serde_json::to_value(runtime.block_on(client.overview()).unwrap()).unwrap()
+}
+
+#[test]
+fn overview_covers_registered_and_external() {
+    let sandbox = Sandbox::new("overview");
+    sandbox.register(&[("other", &[]), ("app", &[])]);
+    let file = sandbox.home.join("apps.json");
+    let mut config: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let apps = config["apps"].as_array_mut().unwrap();
+    apps.push(json!({ "id": "typo", "name": "誤字", "jra": "x.jar" }));
+    apps.push(json!({ "name": "idなし" }));
+    fs::write(&file, config.to_string()).unwrap();
+
+    let pid = sandbox.json(&["start", "app"])["pid"].clone();
+    sandbox.wait_ready();
+    let child = Command::new(jdk().join("bin/java"))
+        .args(["-cp", ".", "App", "outside"])
+        .current_dir(sandbox.work())
+        .spawn()
+        .unwrap();
+    let external = External(child);
+    let seen = wait_until(|| {
+        let seen = overview(&sandbox);
+        let processes = seen["external"].as_array().unwrap();
+        let found = processes.iter().any(|p| p["pid"] == external.0.id());
+        found.then_some(seen)
+    });
+
+    let apps = seen["apps"].as_array().unwrap();
+    let ids: Vec<_> = apps.iter().map(|app| app["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["other", "app", "typo"], "登録した順");
+    assert_eq!(apps[0]["state"], "stopped");
+    assert_eq!(apps[0]["ports"], json!([]));
+    assert_eq!(apps[0]["configError"], Value::Null);
+    assert_eq!(apps[1]["state"], "running");
+    assert_eq!(apps[1]["pid"], pid);
+    assert_eq!(
+        Path::new(apps[1]["workingDirectory"].as_str().unwrap()),
+        sandbox.work()
+    );
+    assert_eq!(apps[2]["name"], "誤字");
+    assert!(apps[2]["configError"].as_str().unwrap().contains("jra"));
+    assert!(seen["configError"].as_str().unwrap().contains("id"));
+    assert_eq!(seen["appsFile"].as_str().unwrap(), file.to_str().unwrap());
+    // 管理対象は、そのほかのJavaには出さない。
+    let processes = seen["external"].as_array().unwrap();
+    assert!(processes.iter().all(|p| p["pid"] != pid));
+
+    // ファイル全体が読めなくても、動いているアプリは見えて止められる。
+    fs::write(&file, "{ broken").unwrap();
+    let seen = overview(&sandbox);
+    assert!(seen["configError"].as_str().unwrap().contains("apps.json"));
+    let apps = seen["apps"].as_array().unwrap();
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0]["pid"], pid);
+    sandbox.json(&["stop", "app"]);
+}
+
 struct External(Child);
 
 impl Drop for External {

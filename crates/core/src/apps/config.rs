@@ -89,10 +89,62 @@ impl AppConfig {
     }
 }
 
+/// 画面に出すための、登録の要約。
+pub struct Summary {
+    pub id: String,
+    pub name: Option<String>,
+    pub working_directory: Option<String>,
+    /// この登録では起動できない理由。
+    pub error: Option<String>,
+}
+
+/// すべての登録を、書かれた順に返す。2つ目は、どのアプリのものか分からない誤り。
+pub fn summaries(file: &Path) -> Result<(Vec<Summary>, Option<String>), AppError> {
+    let entries = read(file)?;
+    let mut result: Vec<Summary> = Vec::new();
+    let mut unnamed = 0;
+    for entry in &entries {
+        let Some(id) = id_of(entry) else {
+            unnamed += 1;
+            continue;
+        };
+        // 重複していることは、先に出たほうの誤りとして示す。
+        if result
+            .iter()
+            .any(|other| other.id.eq_ignore_ascii_case(&id))
+        {
+            continue;
+        }
+        let text = |key: &str| entry[key].as_str().map(str::to_owned);
+        let error = lookup(file, &entries, &id)
+            .and_then(|config| config.command().map(|_| ()))
+            .err();
+        result.push(Summary {
+            name: text("name"),
+            working_directory: text("workingDirectory"),
+            error: error.map(|e| e.message),
+            id,
+        });
+    }
+    let error = (unnamed > 0).then(|| {
+        format!(
+            "{}に、id（文字列）のない登録が{unnamed}件あります",
+            file.display()
+        )
+    });
+    Ok((result, error))
+}
+
 /// `id` の登録を読む。他のアプリの登録に誤りがあっても影響しない。
 pub fn find(file: &Path, id: &str) -> Result<AppConfig, AppError> {
-    let entries = read(file)?;
-    let id_of = |entry: &Value| entry["id"].as_str().map(str::to_owned);
+    lookup(file, &read(file)?, id)
+}
+
+fn id_of(entry: &Value) -> Option<String> {
+    entry["id"].as_str().map(str::to_owned)
+}
+
+fn lookup(file: &Path, entries: &[Value], id: &str) -> Result<AppConfig, AppError> {
     // 出力のファイル名に使うため、大文字と小文字だけが違うIDも重複とみなす。
     let mut matches = entries
         .iter()

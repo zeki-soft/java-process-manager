@@ -2,7 +2,7 @@
 
 Windows上のJavaアプリを、GUIとCLIの両方から管理するためのデスクトップアプリです。
 
-現在は、CLIで実行中のJavaプロセスの一覧表示と、登録したJavaアプリの起動・停止・再起動ができます。GUIは常駐プロセスへの接続状態だけを表示します。GUIでの一覧と操作は、今後追加します。
+GUIとCLIから、実行中のJavaプロセスの一覧表示と、登録したJavaアプリの起動・停止・再起動ができます。アプリの登録は、今は設定ファイルに書きます。画面での登録は、今後追加します。
 
 ## しくみ
 
@@ -45,15 +45,23 @@ cd ../..
 ./target/release/java-manager-desktop.exe
 ```
 
-「バックエンド接続済み」と表示されれば成功です。`target/release`には、GUI・CLI・常駐プロセスの3つの実行ファイルができます。GUIとCLIは同じフォルダの`java-managerd.exe`を起動するので、別の場所に移すときは3つをまとめて移してください。
+「バックエンド接続済み」と表示されれば成功です。使い方は「[画面の使い方](#画面の使い方)」を見てください。`target/release`には、GUI・CLI・常駐プロセスの3つの実行ファイルができます。GUIとCLIは同じフォルダの`java-managerd.exe`を起動するので、別の場所に移すときは3つをまとめて移してください。
 
 開発中は、`apps/desktop`で`npm run tauri dev`を実行すると、画面の変更がすぐに反映されます。
+
+## 画面の使い方
+
+- **登録したアプリ**: 停止中のものも含めて表示し、起動・停止・再起動ができます。上のボタンで、状態ごとに絞り込めます。登録のしかたは「[Javaアプリの登録と操作](#javaアプリの登録と操作)」を見てください。
+- **そのほかのJava**: このツールで起動していないJavaです。確認のうえ、強制終了だけができます。
+- 一覧は2秒ごとに更新します。「最新ではありません」と出ている間は操作できません。「再接続」を押すと、常駐プロセスを起動してつなぎ直します。
+- 停止を頼んで10秒たっても終わらないときは、「強制終了」ボタンが出ます。
+- 登録の内容に誤りがあると「設定エラー」と理由を表示します。設定ファイルを直すと、自動で消えます。
 
 ## CLI
 
 ```powershell
 ./target/release/java-manager.exe ping          # 接続を確認する（動いていなければ起動する）
-./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":3,"version":"0.1.0"}
+./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":4,"version":"0.1.0"}
 ./target/release/java-manager.exe list          # 実行中のJavaプロセスを一覧にする
 ./target/release/java-manager.exe list --json
 ./target/release/java-manager.exe start my-app   # 登録したアプリを起動する

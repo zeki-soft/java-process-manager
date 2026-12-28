@@ -135,6 +135,10 @@ async fn respond(manager: &Manager, line: &[u8]) -> (Vec<u8>, bool) {
             Ok(list) => success(list),
             Err(e) => failure("list_failed", format!("プロセスを調べられません: {e}")),
         },
+        Method::Overview => match manager.overview().await {
+            Ok(overview) => success(overview),
+            Err(e) => failure("list_failed", format!("プロセスを調べられません: {e}")),
+        },
         Method::Start { id } => reply(manager.start(&id).await),
         Method::Stop { id, force } => reply(manager.stop(&id, force).await),
         Method::Restart { id } => reply(manager.restart(&id).await),
