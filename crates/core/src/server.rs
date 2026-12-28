@@ -1,0 +1,127 @@
+//! 常駐プロセスの待ち受け処理。
+
+use std::{io, time::Duration};
+
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::windows::named_pipe::NamedPipeServer,
+    sync::mpsc,
+    time::{Instant, sleep, timeout},
+};
+
+use crate::{
+    pipe::create_server,
+    protocol::{DaemonInfo, Method, PROTOCOL_VERSION, Request, Response},
+};
+
+const MAX_REQUEST_BYTES: u64 = 64 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+const CLAIM_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServeOutcome {
+    /// 停止要求を受けて終了した。
+    Stopped,
+    /// 別の常駐プロセスが既に動いていた。
+    AlreadyRunning,
+}
+
+pub async fn serve(pipe_name: &str) -> io::Result<ServeOutcome> {
+    let Some(mut server) = claim(pipe_name).await? else {
+        return Ok(ServeOutcome::AlreadyRunning);
+    };
+    let (stop, mut stopped) = mpsc::channel(1);
+    loop {
+        tokio::select! {
+            connected = server.connect() => {
+                // 名前が一瞬でも消えないよう、次のパイプを作ってから現在の接続を手放す。
+                let next = create_server(pipe_name, false)?;
+                let connection = std::mem::replace(&mut server, next);
+                // 接続直後に切断された場合はエラーになるが、待ち受けは続ける。
+                if connected.is_ok() {
+                    let stop = stop.clone();
+                    tokio::spawn(async move {
+                        if handle(connection).await {
+                            let _ = stop.send(()).await;
+                        }
+                    });
+                }
+            }
+            _ = stopped.recv() => return Ok(ServeOutcome::Stopped),
+        }
+    }
+}
+
+/// 最初のパイプを作り、唯一の常駐プロセスになる。直前のプロセスが終了中の場合に備えて少し待つ。
+async fn claim(pipe_name: &str) -> io::Result<Option<NamedPipeServer>> {
+    let deadline = Instant::now() + CLAIM_TIMEOUT;
+    loop {
+        match create_server(pipe_name, true) {
+            Ok(server) => return Ok(Some(server)),
+            Err(e) if e.kind() != io::ErrorKind::PermissionDenied => return Err(e),
+            Err(_) if Instant::now() >= deadline => return Ok(None),
+            Err(_) => sleep(Duration::from_millis(50)).await,
+        }
+    }
+}
+
+/// 1つの要求に応答する。停止要求なら `true` を返す。
+async fn handle(pipe: NamedPipeServer) -> bool {
+    let mut pipe = BufReader::new(pipe);
+    let mut line = Vec::new();
+    let mut limited = (&mut pipe).take(MAX_REQUEST_BYTES);
+    let read = limited.read_until(b'\n', &mut line);
+    if !matches!(timeout(REQUEST_TIMEOUT, read).await, Ok(Ok(1..))) {
+        return false;
+    }
+
+    let (response, stop) = respond(&line);
+    let mut reply = serde_json::to_vec(&response).expect("応答は必ずJSONにできる");
+    reply.push(b'\n');
+    if timeout(REQUEST_TIMEOUT, pipe.write_all(&reply))
+        .await
+        .is_ok()
+    {
+        // 相手が応答を読み終えて切断するまで待つ。先に閉じると応答が失われることがある。
+        let _ = timeout(
+            CLOSE_TIMEOUT,
+            tokio::io::copy(&mut pipe, &mut tokio::io::sink()),
+        )
+        .await;
+    }
+    stop
+}
+
+fn respond(line: &[u8]) -> (Response, bool) {
+    match serde_json::from_slice::<Request>(line) {
+        Ok(Request {
+            method: Method::Shutdown,
+            ..
+        }) => (Response::Ok(DaemonInfo::current()), true),
+        Ok(Request { protocol, .. }) if protocol != PROTOCOL_VERSION => (
+            error(
+                "protocol_mismatch",
+                format!(
+                    "通信バージョンが違います（要求: {protocol}、常駐プロセス: {PROTOCOL_VERSION}）"
+                ),
+            ),
+            false,
+        ),
+        Ok(Request {
+            method: Method::Ping,
+            ..
+        }) => (Response::Ok(DaemonInfo::current()), false),
+        Err(e) => (
+            error("invalid_request", format!("要求を解釈できません: {e}")),
+            false,
+        ),
+    }
+}
+
+fn error(code: &str, message: String) -> Response {
+    Response::Error {
+        code: code.to_owned(),
+        message,
+    }
+}
