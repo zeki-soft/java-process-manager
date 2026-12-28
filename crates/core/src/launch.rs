@@ -75,11 +75,14 @@ pub async fn stop(client: &Client) -> Result<Option<DaemonInfo>, ClientError> {
         Err(e) => return Err(e),
     };
     let deadline = Instant::now() + STOP_TIMEOUT;
-    while !matches!(client.ping().await, Err(ClientError::NotRunning)) {
-        if Instant::now() >= deadline {
-            return Err(ClientError::Timeout);
+    loop {
+        match client.ping().await {
+            Err(ClientError::NotRunning) => break,
+            // 別の利用者がすぐに新しく起動した。止めた相手は既にいない。
+            Ok(current) if current.pid != info.pid => break,
+            _ if Instant::now() >= deadline => return Err(ClientError::Timeout),
+            _ => sleep(POLL_INTERVAL).await,
         }
-        sleep(POLL_INTERVAL).await;
     }
     Ok(Some(info))
 }

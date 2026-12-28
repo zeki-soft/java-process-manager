@@ -11,7 +11,7 @@ use java_manager_core::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::windows::named_pipe::{ClientOptions, NamedPipeClient},
+    net::windows::named_pipe::{ClientOptions, NamedPipeClient, ServerOptions},
     task::JoinHandle,
     time::{sleep, timeout},
 };
@@ -128,4 +128,17 @@ async fn ping_without_server_is_not_running() {
     let error = Client::new(unique_pipe()).ping().await.unwrap_err();
     assert!(matches!(error, ClientError::NotRunning));
     assert_eq!(error.code(), "not_running");
+}
+
+/// 終了中の常駐プロセスにつながった場合は、起動し直せるよう「動いていない」と扱う。
+#[tokio::test]
+async fn connection_dropped_without_reply_is_not_running() {
+    let name = unique_pipe();
+    let dying = ServerOptions::new().create(&name).unwrap();
+    let client = Client::new(name);
+    let (result, ()) = tokio::join!(client.ping(), async {
+        dying.connect().await.unwrap();
+        drop(dying);
+    });
+    assert!(matches!(result, Err(ClientError::NotRunning)), "{result:?}");
 }

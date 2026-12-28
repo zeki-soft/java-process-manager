@@ -19,8 +19,16 @@ struct Sandbox {
 
 impl Sandbox {
     fn new() -> Self {
-        static BUILD: Once = Once::new();
         static NEXT: AtomicU32 = AtomicU32::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        Self::with_pipe(format!(
+            r"\\.\pipe\java-manager-cli-test-{}-{id}",
+            std::process::id()
+        ))
+    }
+
+    fn with_pipe(pipe: String) -> Self {
+        static BUILD: Once = Once::new();
         // cargo testは別パッケージの実行ファイルを作らないため、ここで用意する。
         BUILD.call_once(|| {
             let status = Command::new(env!("CARGO"))
@@ -29,13 +37,7 @@ impl Sandbox {
                 .unwrap();
             assert!(status.success());
         });
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        Self {
-            pipe: format!(
-                r"\\.\pipe\java-manager-cli-test-{}-{id}",
-                std::process::id()
-            ),
-        }
+        Self { pipe }
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -106,6 +108,24 @@ fn stop_after_concurrent_start_stays_stopped() {
     );
 }
 
+/// 停止と起動が重なっても、どちらのコマンドも失敗しない。
+#[test]
+fn commands_succeed_while_daemon_is_restarting() {
+    let sandbox = Sandbox::new();
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..15 {
+                    sandbox.json(&["ping", "--json"]);
+                }
+            });
+        }
+        for _ in 0..15 {
+            sandbox.json(&["daemon", "stop", "--json"]);
+        }
+    });
+}
+
 #[test]
 fn daemon_survives_and_keeps_pid() {
     let sandbox = Sandbox::new();
@@ -141,9 +161,7 @@ fn stop_when_not_running_does_not_start_daemon() {
 
 #[test]
 fn failure_is_reported_as_json_with_exit_code_1() {
-    let sandbox = Sandbox {
-        pipe: r"\\.\pipe\".to_owned() + &"x".repeat(300),
-    };
+    let sandbox = Sandbox::with_pipe(r"\\.\pipe\".to_owned() + &"x".repeat(300));
     let started = Instant::now();
     let output = sandbox.run(&["ping", "--json"]);
     assert!(

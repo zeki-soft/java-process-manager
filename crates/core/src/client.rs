@@ -7,7 +7,7 @@ use tokio::{
     net::windows::named_pipe::{ClientOptions, NamedPipeClient},
     time::{Instant, sleep, timeout},
 };
-use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
+use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED};
 
 use crate::{
     pipe::default_pipe_name,
@@ -89,6 +89,8 @@ impl Client {
     async fn request(&self, method: Method) -> Result<DaemonInfo, ClientError> {
         let pipe = self.open().await?;
         match timeout(RESPONSE_TIMEOUT, exchange(pipe, method)).await {
+            // 応答の前に切れたのは、相手が終了したため。
+            Ok(Err(ClientError::Io(e))) if is_disconnect(&e) => Err(ClientError::NotRunning),
             Ok(result) => result,
             Err(_) => Err(ClientError::Timeout),
         }
@@ -115,6 +117,13 @@ impl Client {
             }
         }
     }
+}
+
+fn is_disconnect(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
+    ) || error.raw_os_error() == Some(ERROR_PIPE_NOT_CONNECTED as i32)
 }
 
 async fn exchange(pipe: NamedPipeClient, method: Method) -> Result<DaemonInfo, ClientError> {
