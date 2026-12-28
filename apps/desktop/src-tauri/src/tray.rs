@@ -212,7 +212,7 @@ async fn read_overview(
                 id: app.status.id.clone(),
                 name: app.status.name.clone(),
                 state: app.status.state,
-                config_error: app.config_error.is_some(),
+                config_error: app.config_error.is_some() || !app.registered,
             })
             .collect()
     });

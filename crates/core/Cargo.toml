@@ -5,26 +5,27 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.23"
 chrono = { version = "0.4.46", default-features = false, features = ["serde", "std", "now"] }
 regex = "1.13.2"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+tempfile = "3"
 thiserror = "2"
 tokio.workspace = true
+zeroize = "1"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_Globalization",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
 ] }
-
-[dev-dependencies]
-tempfile = "3"

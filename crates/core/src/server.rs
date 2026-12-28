@@ -9,6 +9,7 @@ use tokio::{
     sync::mpsc,
     time::{Instant, sleep, timeout, timeout_at},
 };
+use zeroize::Zeroizing;
 
 use crate::{
     apps::{AppError, Manager},
@@ -18,7 +19,7 @@ use crate::{
     protocol::{DaemonInfo, Method, PROTOCOL_VERSION, Request, Response},
 };
 
-const MAX_REQUEST_BYTES: u64 = 64 * 1024;
+const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(1);
@@ -93,7 +94,7 @@ async fn claim(pipe_name: &str) -> io::Result<Option<NamedPipeServer>> {
 /// 1つの要求に応答する。停止要求なら `true` を返す。
 async fn handle(pipe: NamedPipeServer, manager: &Manager) -> bool {
     let mut pipe = BufReader::new(pipe);
-    let mut line = Vec::new();
+    let mut line = Zeroizing::new(Vec::new());
     let mut limited = (&mut pipe).take(MAX_REQUEST_BYTES);
     let read = limited.read_until(b'\n', &mut line);
     if !matches!(timeout(REQUEST_TIMEOUT, read).await, Ok(Ok(1..))) {
@@ -101,6 +102,7 @@ async fn handle(pipe: NamedPipeServer, manager: &Manager) -> bool {
     }
 
     let (mut reply, stop) = respond(manager, &line).await;
+    drop(line);
     reply.push(b'\n');
     if timeout(REQUEST_TIMEOUT, pipe.write_all(&reply))
         .await
@@ -151,6 +153,11 @@ async fn respond(manager: &Manager, line: &[u8]) -> (Vec<u8>, bool) {
         Method::Restart { id } => reply(manager.restart(&id).await),
         Method::Status { id } => reply(manager.status(&id)),
         Method::Logs { id, lines } => reply(manager.logs(&id, lines).await),
+        Method::AppSettings { id } => reply(manager.app_settings(id).await),
+        Method::SaveAppSettings { draft } => reply(manager.save_app_settings(*draft).await),
+        Method::DeleteAppSettings { id, revision } => {
+            reply(manager.delete_app_settings(id, revision).await)
+        }
         Method::StopExternal { pid, started_at } => {
             reply(manager.stop_external(pid, started_at).await)
         }

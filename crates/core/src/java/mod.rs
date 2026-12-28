@@ -2,6 +2,7 @@
 
 mod mask;
 mod windows;
+pub(crate) use windows::listening_ports;
 
 use std::{io, path::Path};
 

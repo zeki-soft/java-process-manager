@@ -7,37 +7,66 @@ use std::{
     process::Command,
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::AppError;
+use super::{AppError, secret};
 use crate::{paths::HOME_ENV, pipe::PIPE_ENV};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppConfig {
     pub id: String,
     pub name: Option<String>,
     pub log_retention_days: Option<u32>,
     /// JDKまたはJREのフォルダ。省略時は `JAVA_HOME`、PATHの順に探す。
-    jdk: Option<PathBuf>,
-    jar: Option<PathBuf>,
+    pub(super) jdk: Option<PathBuf>,
+    pub(super) jar: Option<PathBuf>,
     #[serde(default)]
-    classpath: Vec<String>,
-    main_class: Option<String>,
+    pub(super) classpath: Vec<String>,
+    pub(super) main_class: Option<String>,
     #[serde(default)]
-    jvm_options: Vec<String>,
+    pub(super) jvm_options: Vec<String>,
     #[serde(default)]
-    args: Vec<String>,
-    working_directory: PathBuf,
+    pub(super) args: Vec<String>,
+    pub(super) working_directory: PathBuf,
     #[serde(default)]
-    env: BTreeMap<String, String>,
+    pub(super) env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) secret_env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) ports: Vec<u16>,
 }
 
 impl AppConfig {
-    /// 起動コマンドを組み立てる。すぐに分かる誤りは、起動する前に知らせる。
+    /// 起動直前にだけ、保護された値を子プロセスの環境変数へ設定する。
     pub fn command(&self) -> Result<Command, AppError> {
+        let mut command = self.prepare_command()?;
+        for (key, encrypted) in &self.secret_env {
+            let error = || {
+                AppError::new(
+                    "secret_unavailable",
+                    format!(
+                        "アプリ「{}」の機密環境変数「{key}」を復元できません。設定画面で入力し直してください",
+                        self.id
+                    ),
+                )
+            };
+            let value = secret::unprotect(encrypted).map_err(|_| error())?;
+            if value.contains('\0') {
+                return Err(error());
+            }
+            command.env(key, value.as_str());
+        }
+        Ok(command)
+    }
+
+    /// 設定の検証や一覧表示は機密値を復号せずに行う。
+    pub(super) fn prepare_command(&self) -> Result<Command, AppError> {
         let invalid = |message: String| invalid(format!("アプリ「{}」: {message}", self.id));
+        if !self.secret_env.is_empty() {
+            self.validate_environment()?;
+        }
         if self
             .log_retention_days
             .is_some_and(|days| !(1..=365).contains(&days))
@@ -96,6 +125,21 @@ impl AppConfig {
         command.args(&self.args);
         Ok(command)
     }
+
+    pub(super) fn validate_environment(&self) -> Result<(), AppError> {
+        let mut names = std::collections::HashSet::new();
+        for name in self.env.keys().chain(self.secret_env.keys()) {
+            if name.is_empty() || name.contains(['=', '\0']) || !names.insert(name.to_uppercase()) {
+                return Err(invalid(
+                    "環境変数名の空欄、無効な文字、または重複があります".to_owned(),
+                ));
+            }
+        }
+        if self.env.values().any(|value| value.contains('\0')) {
+            return Err(invalid("環境変数の値にヌル文字は使えません".to_owned()));
+        }
+        Ok(())
+    }
 }
 
 /// 画面に出すための、登録の要約。
@@ -118,21 +162,18 @@ pub fn summaries(file: &Path) -> Result<(Vec<Summary>, Option<String>), AppError
             continue;
         };
         // 重複していることは、先に出たほうの誤りとして示す。
-        if result
-            .iter()
-            .any(|other| other.id.eq_ignore_ascii_case(&id))
-        {
+        if result.iter().any(|other| other.id.eq_ignore_ascii_case(id)) {
             continue;
         }
         let text = |key: &str| entry[key].as_str().map(str::to_owned);
-        let error = lookup(file, &entries, &id)
-            .and_then(|config| config.command().map(|_| ()))
+        let error = lookup(file, &entries, id)
+            .and_then(|config| config.prepare_command().map(|_| ()))
             .err();
         result.push(Summary {
             name: text("name"),
             working_directory: text("workingDirectory"),
             error: error.map(|e| e.message),
-            id,
+            id: id.to_owned(),
         });
     }
     let error = (unnamed > 0).then(|| {
@@ -149,18 +190,18 @@ pub fn find(file: &Path, id: &str) -> Result<AppConfig, AppError> {
     lookup(file, &read(file)?, id)
 }
 
-fn id_of(entry: &Value) -> Option<String> {
-    entry["id"].as_str().map(str::to_owned)
+pub(super) fn id_of(entry: &Value) -> Option<&str> {
+    entry["id"].as_str()
 }
 
-fn lookup(file: &Path, entries: &[Value], id: &str) -> Result<AppConfig, AppError> {
+pub(super) fn lookup(file: &Path, entries: &[Value], id: &str) -> Result<AppConfig, AppError> {
     // 出力のファイル名に使うため、大文字と小文字だけが違うIDも重複とみなす。
     let mut matches = entries
         .iter()
         .filter(|entry| id_of(entry).is_some_and(|other| other.eq_ignore_ascii_case(id)));
     let entry = matches.next().filter(|entry| entry["id"] == id);
     let Some(entry) = entry else {
-        let known: Vec<String> = entries.iter().filter_map(id_of).collect();
+        let known: Vec<&str> = entries.iter().filter_map(id_of).collect();
         let known = if known.is_empty() {
             "登録はまだありません".to_owned()
         } else {
@@ -185,27 +226,30 @@ fn lookup(file: &Path, entries: &[Value], id: &str) -> Result<AppConfig, AppErro
     AppConfig::deserialize(entry).map_err(|e| invalid(format!("アプリ「{id}」: {e}")))
 }
 
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AppDocument {
+    #[serde(rename = "$schema", skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    pub apps: Vec<Value>,
+}
+
 fn read(file: &Path) -> Result<Vec<Value>, AppError> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct File {
-        #[serde(rename = "$schema")]
-        _schema: Option<String>,
-        apps: Vec<Value>,
-    }
     let text = match fs::read_to_string(file) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(invalid(format!("{}を読めません: {e}", file.display()))),
     };
-    // メモ帳などが付けるBOMを取り除く。
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let parsed: File = serde_json::from_str(text)
-        .map_err(|e| invalid(format!("{}の書き方に誤りがあります: {e}", file.display())))?;
-    Ok(parsed.apps)
+    Ok(parse_document(file, &text)?.apps)
 }
 
-fn invalid(message: String) -> AppError {
+pub(super) fn parse_document(file: &Path, text: &str) -> Result<AppDocument, AppError> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    serde_json::from_str(text)
+        .map_err(|e| invalid(format!("{}の書き方に誤りがあります: {e}", file.display())))
+}
+
+pub(super) fn invalid(message: String) -> AppError {
     AppError::new("config_invalid", message)
 }
 

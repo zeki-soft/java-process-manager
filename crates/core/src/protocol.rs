@@ -1,9 +1,10 @@
 //! 名前付きパイプ上でやり取りするメッセージ。1接続につき、JSON 1行の要求と応答を1回ずつ送る。
 
+use crate::apps::settings::SaveSettings;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -35,6 +36,16 @@ pub enum Method {
     Logs {
         id: String,
         lines: u16,
+    },
+    AppSettings {
+        id: Option<String>,
+    },
+    SaveAppSettings {
+        draft: Box<SaveSettings>,
+    },
+    DeleteAppSettings {
+        id: String,
+        revision: String,
     },
     /// 管理対象ではないJavaを強制終了する。起動時刻は、確認した相手と同じかの照合に使う。
     StopExternal {

@@ -19,9 +19,10 @@ type Props = {
   disabled: boolean;
   refresh: () => Promise<void>;
   showLogs: (app: AppOverview) => void;
+  showSettings: (app: AppOverview) => void;
 };
 
-export function AppTable({ apps, appsFile, trayErrors, disabled, refresh, showLogs }: Props) {
+export function AppTable({ apps, appsFile, trayErrors, disabled, refresh, showLogs, showSettings }: Props) {
   const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>("all");
   const [pending, setPending] = useState<Record<string, string | undefined>>({});
   const [failures, setFailures] = useState<Record<string, BackendError | undefined>>({});
@@ -42,7 +43,7 @@ export function AppTable({ apps, appsFile, trayErrors, disabled, refresh, showLo
   if (apps.length === 0) {
     return (
       <div className="box empty">
-        <p>登録したアプリはまだありません。次のファイルに登録すると、ここに表示されます。</p>
+        <p>登録したアプリはまだありません。「アプリを追加」で登録できます。</p>
         <code>{appsFile}</code>
       </div>
     );
@@ -83,6 +84,7 @@ export function AppTable({ apps, appsFile, trayErrors, disabled, refresh, showLo
               failure={pending[app.id] ? undefined : (trayErrors?.[app.id] ?? failures[app.id])}
               disabled={disabled}
               showLogs={() => showLogs(app)}
+              showSettings={() => showSettings(app)}
               run={(label, operation) => void run(app.id, label, operation)}
             />
           ))}
@@ -99,10 +101,11 @@ type RowProps = {
   failure: BackendError | undefined;
   disabled: boolean;
   showLogs: () => void;
+  showSettings: () => void;
   run: (label: string, operation: () => Promise<unknown>) => void;
 };
 
-function AppRow({ app, pending, failure, disabled, showLogs, run }: RowProps) {
+function AppRow({ app, pending, failure, disabled, showLogs, showSettings, run }: RowProps) {
   const running = app.state === "running";
   const locked = disabled || pending !== undefined;
   const isStopFailure = failure !== undefined && STOP_FAILURES.includes(failure.code);
@@ -134,6 +137,7 @@ function AppRow({ app, pending, failure, disabled, showLogs, run }: RowProps) {
         <td>
           <span>{app.name}</span>
           <small>{app.workingDirectory}</small>
+          {app.registered === false && <small>登録情報なし</small>}
         </td>
         <td>
           <State app={app} pending={pending} />
@@ -143,11 +147,12 @@ function AppRow({ app, pending, failure, disabled, showLogs, run }: RowProps) {
         <td className="number">{running ? formatTime(app.startedAt) : "-"}</td>
         <td className="actions">
           <button type="button" onClick={showLogs}>ログ</button>
+          <button type="button" disabled={locked || app.registered === false} onClick={showSettings}>設定</button>
           {running ? (
             <>
               <button
                 type="button"
-                disabled={locked || app.configError !== null}
+                disabled={locked || app.configError !== null || app.registered === false}
                 onClick={() => run("再起動中…", () => restartApp(app.id))}
               >
                 再起動

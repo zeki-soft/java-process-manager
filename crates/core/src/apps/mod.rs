@@ -2,6 +2,8 @@
 
 mod config;
 mod output;
+mod secret;
+pub mod settings;
 mod state;
 
 pub use config::is_valid_id;
@@ -115,6 +117,7 @@ pub struct Overview {
 pub struct AppOverview {
     #[serde(flatten)]
     pub status: AppStatus,
+    pub registered: bool,
     pub working_directory: Option<String>,
     /// 待ち受け中のTCPポート。調べられなければ `None`。
     pub ports: Option<Vec<u16>>,
@@ -194,6 +197,45 @@ impl Manager {
             name: config.name.unwrap_or_else(|| id.to_owned()),
             ..self.blank_status(id)
         })
+    }
+
+    pub async fn app_settings(
+        &self,
+        id: Option<String>,
+    ) -> Result<settings::SettingsView, AppError> {
+        let file = self.paths.apps_file();
+        tokio::task::spawn_blocking(move || settings::read(&file, id.as_deref()))
+            .await
+            .map_err(|error| AppError::new("settings_io", error.to_string()))?
+    }
+
+    pub async fn save_app_settings(
+        &self,
+        draft: settings::SaveSettings,
+    ) -> Result<settings::SaveResult, AppError> {
+        let file = self.paths.apps_file();
+        let processes = {
+            let inner = self.refreshed();
+            inner
+                .records
+                .keys()
+                .map(|id| (id.clone(), inner.handles.get(id).map(|process| process.pid)))
+                .collect()
+        };
+        tokio::task::spawn_blocking(move || settings::save(&file, draft, &processes))
+            .await
+            .map_err(|error| AppError::new("settings_io", error.to_string()))?
+    }
+
+    pub async fn delete_app_settings(
+        &self,
+        id: String,
+        revision: String,
+    ) -> Result<settings::DeleteResult, AppError> {
+        let file = self.paths.apps_file();
+        tokio::task::spawn_blocking(move || settings::delete(&file, &revision, &id))
+            .await
+            .map_err(|error| AppError::new("settings_io", error.to_string()))?
     }
 
     pub async fn logs(&self, id: &str, lines: u16) -> Result<logs::LogTail, AppError> {
@@ -277,23 +319,25 @@ impl Manager {
         };
 
         let inner = self.refreshed();
-        let entry = |status: AppStatus, working_directory: Option<String>, config_error| {
-            let process = managed
-                .iter()
-                .find(|process| Some(process.pid) == status.pid);
-            AppOverview {
-                working_directory: working_directory
-                    .or_else(|| process.and_then(|process| process.working_directory.clone())),
-                ports: match (process, status.state) {
-                    (Some(process), _) => process.ports.clone(),
-                    // 起動した直後で、まだJavaとして見つからない。
-                    (None, AppState::Running) => None,
-                    (None, _) => Some(Vec::new()),
-                },
-                config_error,
-                status,
-            }
-        };
+        let entry =
+            |status: AppStatus, working_directory: Option<String>, config_error, registered| {
+                let process = managed
+                    .iter()
+                    .find(|process| Some(process.pid) == status.pid);
+                AppOverview {
+                    working_directory: working_directory
+                        .or_else(|| process.and_then(|process| process.working_directory.clone())),
+                    ports: match (process, status.state) {
+                        (Some(process), _) => process.ports.clone(),
+                        // 起動した直後で、まだJavaとして見つからない。
+                        (None, AppState::Running) => None,
+                        (None, _) => Some(Vec::new()),
+                    },
+                    config_error,
+                    status,
+                    registered,
+                }
+            };
         let mut apps: Vec<AppOverview> = summaries
             .into_iter()
             .map(|summary| {
@@ -305,12 +349,12 @@ impl Manager {
                 if status.state != AppState::Running {
                     status.name = summary.name.unwrap_or(summary.id);
                 }
-                entry(status, summary.working_directory, summary.error)
+                entry(status, summary.working_directory, summary.error, true)
             })
             .collect();
         for (id, record) in &inner.records {
             if inner.handles.contains_key(id) && apps.iter().all(|app| app.status.id != *id) {
-                apps.push(entry(self.describe(id, record), None, None));
+                apps.push(entry(self.describe(id, record), None, None, false));
             }
         }
         Ok(Overview {
