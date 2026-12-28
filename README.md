@@ -152,6 +152,67 @@ cd ../..
 - ログがまだないアプリでは、`runId`と`startedAt`が`null`になります。更新前のログの`runId`は`"legacy"`です。
 - ログの内容はアプリが出力したデータです。秘密情報が含まれる場合があります。
 
+## MCPサーバー
+
+`java-manager.exe mcp` を実行すると、Codex や Claude Code などの MCP クライアントから呼び出せるローカル専用の stdio MCP サーバー（JSON-RPC 2.0）として動作します。CLI・GUI と同じ常駐プロセス（`java-managerd.exe`）に接続するため、状態は常に一致します。
+
+### ローカルアクセス制御と安全設計
+
+- **ネットワークポートを開きません**: stdio（標準入力・標準出力）経由でのみ通信し、クライアントが現在ユーザーの権限で起動します。常駐プロセスとの接続も現在ユーザーの SID に限定された Windows 名前付きパイプを使います。
+- **停止操作の安全確認**: `stop_java_application` は明示的な `appId` と `confirm: true` を必須とします。未確認の場合は停止せず `confirmation_required`（現在の状態付き）を返します。
+- **外部起動 Java の保護**: 外部起動の Java の強制終了は MCP ツールとして公開しません。登録済みのアプリ ID だけが操作対象です。
+- **最小権限オプション**:
+  - `--read-only`: 参照系ツールのみ許可し、起動・停止・再起動を `read_only_mode` で拒否します。
+  - `--allow-app <app-id>`（複数指定可）または環境変数 `JAVA_MANAGER_MCP_ALLOW_APPS`（カンマ区切り）: 許可するアプリ ID を限定します。
+
+### 提供するツール
+
+| ツール名 | 主な引数 | 内容 |
+|---|---|---|
+| `list_java_processes` | `includeStopped`（既定 `true`） | 登録済みアプリと外部 Java の一覧（`false` で実行中のみ） |
+| `get_java_process_status` | `appId` | 指定アプリの状態・PID・作業フォルダ・Git 情報・ログパス |
+| `start_java_application` | `appId`, `allowPortConflict` | 指定アプリの起動（ポート重複時は `port_conflict`） |
+| `stop_java_application` | `appId`, `confirm`（必須 `true`）, `force` | 指定アプリの停止（通常は正常終了、`force: true` で強制終了） |
+| `restart_java_application` | `appId`, `allowPortConflict` | 指定アプリの再起動 |
+| `get_java_application_logs` | `appId`, `tail`（1〜1000、既定 100） | 最新起動の `stdout` / `stderr` 末尾（`untrustedOutput: true` 付き） |
+
+すべてのツールは `structuredContent` と `content[0].text` に同じ構造化 JSON を返します。成功時は `{"ok": true, "data": ...}`、失敗時は `isError: true` で `{"ok": false, "error": {"code": "...", "message": "..."}}` を返します（主なコード: `confirmation_required`、`read_only_mode`、`app_not_allowed`、`port_conflict`、`app_not_found`、`invalid_arguments`）。
+
+### Codex の接続設定例
+
+`%USERPROFILE%\.codex\config.toml` に追加します。`java-manager.exe` と同じフォルダに `java-managerd.exe` を置いてください。
+
+```toml
+[mcp_servers.java-process-manager]
+command = "C:\\path\\to\\java-manager.exe"
+args = ["mcp"]
+# 参照専用にする場合: args = ["mcp", "--read-only"]
+# 許可するアプリを限定する場合:
+# [mcp_servers.java-process-manager.env]
+# JAVA_MANAGER_MCP_ALLOW_APPS = "my-app,worker-app"
+```
+
+### Claude Code の接続設定例
+
+コマンドで追加する場合:
+
+```powershell
+claude mcp add java-process-manager -- C:\path\to\java-manager.exe mcp
+```
+
+プロジェクトの `.mcp.json` に書く場合:
+
+```json
+{
+  "mcpServers": {
+    "java-process-manager": {
+      "command": "C:\\path\\to\\java-manager.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
 ## Javaアプリの登録と操作
 
 管理画面の「アプリを追加」で、アプリIDと起動設定を入力します。登録済みアプリの「設定」から編集や削除、「別ワークツリー用に複製」ができます。表示名が同じアプリも、異なるIDで登録できます。設定変更は次の起動から使われます。実行中の登録を削除した場合も、アプリは動き続け、画面から停止できます。
