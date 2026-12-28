@@ -300,16 +300,28 @@ Gitリポジトリ内の作業フォルダを指定すると、リポジトリ�
 
 終了処理は動かず、子プロセスは残ります。PIDの使い回しで別のプロセスを止めないよう、起動時刻も照合します。
 
-## テスト
+## テストとCI
 
-CLIのテストは本物のJavaを起動するため、JDK 11以降と、その場所を示す環境変数`JAVA_HOME`が必要です。
+CLIとMCPの結合テストは本物のJavaを起動するため、JDK 11以降と、その場所を示す環境変数`JAVA_HOME`が必要です。
 
+CIと同じ検証（スキーマ確認・`cargo fmt`・`cargo clippy`・Rustのユニット/結合テスト・GUIテスト・フロントエンドビルド）をまとめて実行するには、次を使います。
 
 ```powershell
-cargo test --workspace                      # 通信、常駐プロセス、CLI
-cargo clippy --workspace --all-targets
-npm test --prefix apps/desktop              # 画面
+./scripts/check.ps1                  # lint・テスト・フロントエンドビルドを一括実行
+./scripts/check.ps1 -BuildInstaller  # Windowsインストーラーのビルドまで含めて実行
 ```
+
+個別に実行する場合:
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace               # 通信、常駐プロセス、Java/Git/MCP結合テスト
+npm test --prefix apps/desktop       # GUIコンポーネントテスト
+npm run build --prefix apps/desktop  # TypeScript型チェックとフロントエンドビルド
+```
+
+GitHub Actions（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）では、`main` 向けの Pull Request と push に対して `windows-latest` 上でフロントエンド検証、Rust lint・結合テスト、および NSIS インストーラーのビルド検証が自動実行されます。
 
 ## フォルダ構成
 

@@ -1,11 +1,6 @@
 //! Windows ログオン時の自動起動（HKCU Run キー）を管理する。
 
-use std::{
-    env, io,
-    os::windows::ffi::OsStrExt,
-    path::Path,
-    ptr,
-};
+use std::{env, io, os::windows::ffi::OsStrExt, path::Path, ptr};
 
 use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
@@ -155,7 +150,10 @@ mod tests {
 
     #[test]
     fn toggles_registry_autostart_value_in_isolated_key() {
-        let key = format!(r"Software\JavaProcessManagerAutostartTest-{}", std::process::id());
+        let key = format!(
+            r"Software\JavaProcessManagerAutostartTest-{}",
+            std::process::id()
+        );
         let exe = Path::new(r"C:\Program Files\Java Process Manager\java-manager-desktop.exe");
         assert!(!is_enabled_in(&key, VALUE_NAME).unwrap());
         assert!(set_enabled_in(&key, VALUE_NAME, exe, true).unwrap());

@@ -41,9 +41,7 @@ impl GitConfig {
             worktree_path,
             branch: trim(self.branch),
         };
-        if config.repository.is_none()
-            && config.worktree_path.is_none()
-            && config.branch.is_none()
+        if config.repository.is_none() && config.worktree_path.is_none() && config.branch.is_none()
         {
             None
         } else {
@@ -180,10 +178,7 @@ pub fn resolve(working_directory: &Path, configured: Option<&GitConfig>) -> Opti
     }
     // ワークツリーまたは作業フォルダが消えていても、設定にGit情報があれば missing として返す。
     let git = configured?;
-    let worktree_path = git
-        .worktree_path
-        .as_deref()
-        .unwrap_or(working_directory);
+    let worktree_path = git.worktree_path.as_deref().unwrap_or(working_directory);
     let repository = git
         .repository
         .clone()
@@ -226,9 +221,15 @@ pub fn refresh_recorded(recorded: &GitInfo, working_directory: Option<&Path>) ->
     }
 }
 
-/// Windowsでのパス比較（大文字・小文字と末尾の区切りを吸収する）。
+/// Windowsでのパス比較（大文字・小文字、末尾の区切り、8.3短縮パスを吸収する）。
 pub fn same_path(left: &str, right: &str) -> bool {
-    normalize_for_compare(left) == normalize_for_compare(right)
+    if normalize_for_compare(left) == normalize_for_compare(right) {
+        return true;
+    }
+    let left_canon = normalize_existing(Path::new(left));
+    let right_canon = normalize_existing(Path::new(right));
+    normalize_for_compare(&display_path(&left_canon))
+        == normalize_for_compare(&display_path(&right_canon))
 }
 
 fn normalize_for_compare(path: &str) -> String {
@@ -459,7 +460,10 @@ mod tests {
         assert_eq!(linked_info.repository, "demo-service");
         assert_eq!(linked_info.branch.as_deref(), Some("feature/x"));
         assert!(linked_info.linked_worktree);
-        assert!(same_path(&linked_info.worktree_path, &display_path(&linked)));
+        assert!(same_path(
+            &linked_info.worktree_path,
+            &display_path(&linked)
+        ));
 
         let inspected = inspect(&sub);
         assert_eq!(inspected.worktrees.len(), 2);
