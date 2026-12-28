@@ -14,18 +14,19 @@ use java_manager_core::{
     paths::Paths,
 };
 use tauri::{AppHandle, Manager};
-use tray_icon::menu::{self as muda, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::menu::{self as muda, CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use uuid::Uuid;
 use windows_sys::Win32::UI::Shell::{
     NIF_INFO, NIIF_INFO, NIIF_WARNING, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 
-use crate::CommandError;
+use crate::{CommandError, autostart};
 
 const TITLE: &str = "Java Process Manager";
 pub(crate) const ID: &str = "java-manager-tray";
 const OPEN: &str = "tray:open";
+const AUTOSTART: &str = "tray:autostart";
 const QUIT: &str = "tray:quit";
 const INTERVAL: Duration = Duration::from_secs(2);
 
@@ -119,6 +120,7 @@ struct Tray {
 
 struct MenuItems {
     open: MenuItem,
+    autostart: CheckMenuItem,
     quit: MenuItem,
     apps: BTreeMap<String, [(Operation, MenuItem); 3]>,
 }
@@ -220,9 +222,30 @@ async fn read_overview(
     result
 }
 
+pub(crate) fn set_autostart_checked(enabled: bool) {
+    with_tray(|tray| {
+        tray.menu_items.autostart.set_checked(enabled);
+    });
+}
+
 pub(crate) fn menu_event(app: &AppHandle, menu_id: &str) {
     match menu_id {
         OPEN => return show_window(app),
+        AUTOSTART => {
+            let next = !autostart::is_enabled().unwrap_or(false);
+            match autostart::set_enabled(next) {
+                Ok(state) => with_tray(|tray| tray.menu_items.autostart.set_checked(state)),
+                Err(error) => with_tray(|tray| {
+                    tray.menu_items.autostart.set_checked(!next);
+                    tray.notify(
+                        "自動起動を変更できませんでした",
+                        &error.to_string(),
+                        NIIF_WARNING,
+                    );
+                }),
+            }
+            return;
+        }
         QUIT => return app.exit(0),
         _ => {}
     }
@@ -300,8 +323,16 @@ fn with_tray(f: impl FnOnce(&mut Tray)) {
 
 impl MenuItems {
     fn new() -> Self {
+        let enabled = autostart::is_enabled().unwrap_or(false);
         Self {
             open: MenuItem::with_id(OPEN, format!("{TITLE} を開く"), true, None),
+            autostart: CheckMenuItem::with_id(
+                AUTOSTART,
+                "Windowsログオン時に自動起動",
+                true,
+                enabled,
+                None,
+            ),
             quit: MenuItem::with_id(QUIT, "終了", true, None),
             apps: BTreeMap::new(),
         }
@@ -355,6 +386,7 @@ impl MenuItems {
             }
         }
         menu.append(&PredefinedMenuItem::separator())?;
+        menu.append(&self.autostart)?;
         menu.append(&self.quit)?;
         Ok(menu)
     }

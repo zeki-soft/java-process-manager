@@ -135,6 +135,8 @@ export const saveLogText = (text: string) => invoke<boolean>("save_log_text", { 
 /** 起動時刻は、確認した相手と同じかの照合に使う。 */
 export const stopExternal = (pid: number, startedAt: string) =>
   invoke("stop_external", { pid, startedAt });
+export const fetchAutostart = () => invoke<boolean>("autostart_status");
+export const setAutostart = (enabled: boolean) => invoke<boolean>("set_autostart", { enabled });
 
 /** Rust側のエラーは `{ code, message }` の形で届く。 */
 export function toBackendError(error: unknown): BackendError {

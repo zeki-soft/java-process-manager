@@ -83,6 +83,28 @@ fn first_ping_with_captured_output_returns() {
 }
 
 #[test]
+fn daemon_start_status_stop_lifecycle() {
+    let sandbox = Sandbox::new();
+    let initial = sandbox.json(&["daemon", "status", "--json"]);
+    assert_eq!(initial["running"], false);
+
+    let started = sandbox.json(&["daemon", "start", "--json"]);
+    let pid = started["pid"].as_u64().unwrap();
+    assert!(pid > 0);
+
+    let running = sandbox.json(&["daemon", "status", "--json"]);
+    assert_eq!(running["running"], true);
+    assert_eq!(running["pid"], pid);
+
+    let stopped = sandbox.json(&["daemon", "stop", "--json"]);
+    assert_eq!(stopped["stopped"], true);
+    assert_eq!(stopped["pid"], pid);
+
+    let after = sandbox.json(&["daemon", "status", "--json"]);
+    assert_eq!(after["running"], false);
+}
+
+#[test]
 fn concurrent_pings_share_one_daemon() {
     let sandbox = Sandbox::new();
     let pids: HashSet<u64> = thread::scope(|scope| {
