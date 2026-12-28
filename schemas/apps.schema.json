@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Java Process Manager apps.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apps"],
+  "properties": {
+    "$schema": { "type": ["string", "null"] },
+    "apps": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/app" }
+    }
+  },
+  "$defs": {
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "workingDirectory"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+          "description": "アプリを識別するID。大文字と小文字だけが違うIDも重複として扱います。"
+        },
+        "name": { "type": ["string", "null"] },
+        "jdk": {
+          "type": ["string", "null"],
+          "description": "JDKまたはJREのフォルダの絶対パス。省略時はJAVA_HOMEとPATHを検索します。"
+        },
+        "jar": {
+          "type": ["string", "null"],
+          "description": "jarのパス。相対パスの基準はworkingDirectoryです。"
+        },
+        "classpath": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "mainClass": { "type": ["string", "null"] },
+        "jvmOptions": { "$ref": "#/$defs/arguments" },
+        "args": { "$ref": "#/$defs/arguments" },
+        "workingDirectory": {
+          "type": "string",
+          "minLength": 1,
+          "description": "既にある作業フォルダの絶対パス。"
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "secretEnv": {
+          "type": "object",
+          "description": "機密環境変数のDPAPI暗号文。設定画面で追加・変更します。",
+          "additionalProperties": { "type": "string", "minLength": 1, "contentEncoding": "base64" }
+        },
+        "ports": {
+          "type": "array",
+          "description": "使用を予定しているTCPポート。登録画面の重複確認に使います。",
+          "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 1, "maximum": 65535 }
+        },
+        "logRetentionDays": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 365,
+          "default": 7
+        }
+      },
+      "oneOf": [
+        {
+          "required": ["jar"],
+          "properties": {
+            "jar": { "type": "string", "minLength": 1 },
+            "classpath": { "maxItems": 0 },
+            "mainClass": { "type": "null" }
+          }
+        },
+        {
+          "required": ["classpath", "mainClass"],
+          "properties": {
+            "jar": { "type": "null" },
+            "classpath": { "minItems": 1 },
+            "mainClass": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    },
+    "arguments": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

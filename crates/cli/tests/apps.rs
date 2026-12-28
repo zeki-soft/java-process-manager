@@ -2,6 +2,7 @@
 
 use std::{
     env, fs,
+    net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     sync::Once,
@@ -9,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use java_manager_core::{apps::settings::SaveSettings, client::Client};
 use serde_json::{Value, json};
 
 /// 引数で振る舞いを変える。`ready` を書いてから待つ。
@@ -21,6 +23,7 @@ public class App {
         if (mode.equals("crash")) { System.err.println("設定が足りません"); System.exit(3); }
         if (mode.equals("quick")) { System.out.println("done"); return; }
         if (mode.equals("late")) { Thread.sleep(3500); System.exit(7); }
+        if (mode.equals("protected") && !"機密テスト用-8".equals(System.getenv("JPM_TEST_VALUE"))) { System.exit(43); }
         if (mode.equals("logs")) {
             System.out.println("stdout-before");
             System.err.println("stderr-before");
@@ -405,6 +408,123 @@ fn overview(sandbox: &Sandbox) -> Value {
         .build()
         .unwrap();
     serde_json::to_value(runtime.block_on(client.overview()).unwrap()).unwrap()
+}
+
+#[test]
+fn settings_round_trip_with_dpapi_and_do_not_stop_a_deleted_app() {
+    let sandbox = Sandbox::new("settings");
+    sandbox.register(&[("app", &[])]);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config_file = sandbox.home.join("apps.json");
+    let original = fs::read_to_string(&config_file).unwrap();
+    let mut document: Value = serde_json::from_str(&original).unwrap();
+    document["$schema"] = json!("apps.schema.json");
+    document["apps"][0]["ports"] = json!([port]);
+    fs::write(&config_file, document.to_string()).unwrap();
+    let pid = sandbox.json(&["ping"])["pid"].clone();
+    assert!(pid.is_number());
+
+    let client = Client::new(sandbox.pipe.clone());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let read = |id: &str| {
+        runtime
+            .block_on(client.app_settings(Some(id.to_owned())))
+            .unwrap()
+    };
+    let save = |draft: &Value| {
+        let draft: SaveSettings = serde_json::from_value(draft.clone()).unwrap();
+        runtime.block_on(client.save_app_settings(draft))
+    };
+    let before = serde_json::to_value(read("app")).unwrap();
+    let mut config = before["config"].clone();
+    config["id"] = json!("other");
+    config["args"] = json!(["protected"]);
+    let mut draft = json!({
+        "revision": before["revision"], "originalId": null, "config": config,
+        "protectedEnv": { "JPM_TEST_VALUE": "機密テスト用-8" }, "acceptPortWarnings": false
+    });
+    let warning = save(&draft).unwrap();
+    assert!(!warning.saved);
+    assert!(
+        warning
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("アプリ「app」"))
+    );
+    assert!(
+        warning
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("PID"))
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&fs::read_to_string(&config_file).unwrap()).unwrap(),
+        document
+    );
+
+    draft["acceptPortWarnings"] = json!(true);
+    assert!(save(&draft).unwrap().saved);
+    assert_eq!(save(&draft).err().unwrap().code(), "settings_changed");
+    let saved = fs::read_to_string(&config_file).unwrap();
+    assert!(!saved.contains("機密テスト用-8"));
+    let saved: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["apps"][0], document["apps"][0]);
+    assert_eq!(saved["$schema"], document["$schema"]);
+    assert_eq!(saved["apps"][1]["name"], saved["apps"][0]["name"]);
+    let ciphertext = &saved["apps"][1]["secretEnv"]["JPM_TEST_VALUE"];
+    assert!(ciphertext.is_string());
+    let stored = serde_json::to_value(read("other")).unwrap();
+    assert_eq!(stored["protectedEnv"], json!(["JPM_TEST_VALUE"]));
+    assert!(stored["config"].get("secretEnv").is_none());
+
+    let mut change = json!({ "revision": stored["revision"], "originalId": "other", "config": stored["config"],
+        "protectedEnv": { "JPM_TEST_VALUE": null }, "acceptPortWarnings": true });
+    let mut duplicate = change.clone();
+    duplicate["originalId"] = Value::Null;
+    duplicate["config"]["id"] = json!("APP");
+    assert_eq!(save(&duplicate).err().unwrap().code(), "duplicate_app_id");
+    let mut invalid_path = change.clone();
+    invalid_path["config"]["workingDirectory"] = json!(sandbox.work().join("missing"));
+    assert_eq!(save(&invalid_path).err().unwrap().code(), "config_invalid");
+    change["config"]["name"] = json!("変更後");
+    assert!(save(&change).unwrap().saved);
+    let updated: Value = serde_json::from_str(&fs::read_to_string(&config_file).unwrap()).unwrap();
+    assert_eq!(
+        &updated["apps"][1]["secretEnv"]["JPM_TEST_VALUE"],
+        ciphertext
+    );
+
+    let started = sandbox.json(&["start", "other"]);
+    assert_eq!(started["name"], "変更後");
+    assert_eq!(sandbox.wait_ready(), "hello world|test|");
+    let current = read("other");
+    assert!(
+        runtime
+            .block_on(client.delete_app_settings("other".to_owned(), current.revision))
+            .unwrap()
+            .deleted
+    );
+    let overview = sandbox.json(&["list", "--all"]);
+    let active = overview["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "other")
+        .unwrap();
+    assert_eq!(active["registered"], false);
+    assert_eq!(active["pid"], started["pid"]);
+    assert_eq!(sandbox.json(&["stop", "other"])["state"], "stopped");
+    assert_eq!(
+        sandbox.json(&["list", "--all"])["apps"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]

@@ -1,0 +1,72 @@
+use java_manager_core::{
+    apps::settings::{DeleteResult, SaveResult, SaveSettings, SettingsView},
+    client::Client,
+};
+use serde::Deserialize;
+use tauri::AppHandle;
+use tauri_plugin_dialog::DialogExt;
+
+use crate::CommandError;
+
+#[tauri::command]
+pub async fn app_settings(id: Option<String>) -> Result<SettingsView, CommandError> {
+    Ok(Client::for_current_user()?.app_settings(id).await?)
+}
+
+#[tauri::command]
+pub async fn save_app_settings(draft: SaveSettings) -> Result<SaveResult, CommandError> {
+    Ok(Client::for_current_user()?.save_app_settings(draft).await?)
+}
+
+#[tauri::command]
+pub async fn delete_app_settings(
+    id: String,
+    revision: String,
+) -> Result<DeleteResult, CommandError> {
+    Ok(Client::for_current_user()?
+        .delete_app_settings(id, revision)
+        .await?)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingPath {
+    Jdk,
+    Jar,
+    WorkingDirectory,
+}
+
+#[tauri::command]
+pub async fn pick_app_path(
+    app: AppHandle,
+    field: SettingPath,
+) -> Result<Option<String>, CommandError> {
+    let error = |message: String| CommandError {
+        code: "path_picker".to_owned(),
+        message,
+    };
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        let dialog = app.dialog().file();
+        match field {
+            SettingPath::Jdk => dialog
+                .set_title("JDKのフォルダを選択")
+                .blocking_pick_folder(),
+            SettingPath::Jar => dialog
+                .set_title("jarファイルを選択")
+                .add_filter("Javaアーカイブ", &["jar"])
+                .blocking_pick_file(),
+            SettingPath::WorkingDirectory => dialog
+                .set_title("作業フォルダを選択")
+                .blocking_pick_folder(),
+        }
+    })
+    .await
+    .map_err(|e| error(e.to_string()))?;
+    selected
+        .map(|path| {
+            path.into_path()
+                .map(|path| path.to_string_lossy().into_owned())
+                .map_err(|e| error(e.to_string()))
+        })
+        .transpose()
+}

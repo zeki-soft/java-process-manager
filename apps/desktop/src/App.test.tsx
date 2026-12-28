@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
-import type { AppOverview, JavaProcess, Overview } from "./backend";
+import type { AppOverview, AppSettings, JavaProcess, Overview } from "./backend";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -35,6 +35,10 @@ const idea: JavaProcess = {
   ports: null,
 };
 const notRunning = { code: "not_running", message: "常駐プロセスが動いていません" };
+const formData: AppSettings = {
+  id: "api", name: "apiアプリ", workingDirectory: "C:\\work\\api", jdk: null,
+  jar: "api.jar", classpath: [], mainClass: null, jvmOptions: [], args: [], env: {}, logRetentionDays: null,
+};
 
 let daemon: boolean;
 let data: Overview;
@@ -102,6 +106,71 @@ test("登録したアプリと、そのほかのJavaを分けて表示する", a
   expect(within(external).getByText("不明")).toBeTruthy();
   expect(within(external).getByText(/このツールで起動したものではありません/)).toBeTruthy();
   expect(within(external).queryByRole("button", { name: "再起動" })).toBeNull();
+});
+
+test("新規登録では個別の引数と機密環境変数を保存する", async () => {
+  handlers.app_settings = () => ({ revision: "missing", config: { ...formData, id: "", name: null }, protectedEnv: [], configError: null });
+  handlers.save_app_settings = () => {
+    data = { ...data, apps: [...data.apps, app("new-app")] };
+    return { saved: true, warnings: [] };
+  };
+  await open();
+  await click(screen.getByRole("button", { name: "アプリを追加" }));
+  const dialog = screen.getByRole("dialog", { name: "アプリを追加" });
+  fireEvent.change(within(dialog).getByLabelText("アプリID"), { target: { value: "new-app" } });
+  await click(within(dialog).getByText("引数・環境変数・ポート"));
+  await click(button(dialog, "アプリ引数を追加"));
+  fireEvent.change(within(dialog).getByLabelText("アプリ引数 1"), { target: { value: "一つの 引数" } });
+  await click(button(dialog, "環境変数を追加"));
+  fireEvent.change(within(dialog).getByLabelText("環境変数名 1"), { target: { value: "SERVICE_TOKEN" } });
+  await click(within(dialog).getByRole("checkbox", { name: "機密値" }));
+  fireEvent.change(within(dialog).getByLabelText("環境変数の値 1"), { target: { value: "fixture-only" } });
+  await click(button(dialog, "保存"));
+  expect(calls("save_app_settings")[0][1]).toMatchObject({ draft: {
+    revision: "missing", originalId: null, config: { id: "new-app", args: ["一つの 引数"], env: {} },
+    protectedEnv: { SERVICE_TOKEN: "fixture-only" }, acceptPortWarnings: false,
+  } });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText("new-appアプリ")).toBeTruthy();
+});
+
+test("保存済みの機密値を表示せず、ポートの警告を確認して編集を保存する", async () => {
+  handlers.app_settings = () => ({ revision: "known", config: { ...formData, ports: [8080] }, protectedEnv: ["SERVICE_TOKEN"], configError: null });
+  handlers.save_app_settings = ({ draft }) => ({
+    saved: (draft as { acceptPortWarnings: boolean }).acceptPortWarnings,
+    warnings: ["TCPポート 8080 はPID 321が使用中です。"],
+  });
+  await open();
+  await click(button(row("apiアプリ"), "設定"));
+  const dialog = screen.getByRole("dialog", { name: "apiアプリの設定" });
+  expect(within(dialog).getByLabelText<HTMLInputElement>("アプリID").readOnly).toBe(true);
+  await click(within(dialog).getByText("引数・環境変数・ポート"));
+  expect(within(dialog).getByLabelText<HTMLInputElement>("環境変数の値 1").value).toBe("");
+  await click(button(dialog, "保存"));
+  expect(within(dialog).getByRole("alert").textContent).toContain("TCPポート 8080");
+  await click(button(dialog, "警告を確認して保存"));
+  expect(calls("save_app_settings")[1][1]).toMatchObject({ draft: {
+    revision: "known", originalId: "api", protectedEnv: { SERVICE_TOKEN: null }, acceptPortWarnings: true,
+  } });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("稼働中の登録を削除しても停止は要求しない", async () => {
+  handlers.app_settings = () => ({ revision: "known", config: formData, protectedEnv: [], configError: null });
+  handlers.delete_app_settings = () => {
+    data = { ...data, apps: [app("api", { ...running, registered: false })] };
+    return { deleted: true };
+  };
+  await open();
+  await click(button(row("apiアプリ"), "設定"));
+  const dialog = screen.getByRole("dialog", { name: "apiアプリの設定" });
+  await click(button(dialog, "登録を削除…"));
+  expect(within(dialog).getByText("実行中のJavaは動き続けます。")).toBeTruthy();
+  await click(button(dialog, "登録を削除する"));
+  expect(calls("delete_app_settings")).toEqual([["delete_app_settings", { id: "api", revision: "known" }]]);
+  expect(calls("stop_app")).toHaveLength(0);
+  expect(button(row("apiアプリ"), "停止").disabled).toBe(false);
+  expect(button(row("apiアプリ"), "再起動").disabled).toBe(true);
 });
 
 test("状態で絞り込む", async () => {

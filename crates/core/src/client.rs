@@ -10,9 +10,13 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED};
+use zeroize::Zeroizing;
 
 use crate::{
-    apps::{AppStatus, Overview, StoppedProcess},
+    apps::{
+        AppStatus, Overview, StoppedProcess,
+        settings::{DeleteResult, SaveResult, SaveSettings, SettingsView},
+    },
     java::ProcessList,
     logs::LogTail,
     pipe::default_pipe_name,
@@ -116,6 +120,26 @@ impl Client {
         self.request(Method::Status { id: id.to_owned() }).await
     }
 
+    pub async fn app_settings(&self, id: Option<String>) -> Result<SettingsView, ClientError> {
+        self.request(Method::AppSettings { id }).await
+    }
+
+    pub async fn save_app_settings(&self, draft: SaveSettings) -> Result<SaveResult, ClientError> {
+        self.request(Method::SaveAppSettings {
+            draft: Box::new(draft),
+        })
+        .await
+    }
+
+    pub async fn delete_app_settings(
+        &self,
+        id: String,
+        revision: String,
+    ) -> Result<DeleteResult, ClientError> {
+        self.request(Method::DeleteAppSettings { id, revision })
+            .await
+    }
+
     pub async fn logs(&self, id: &str, lines: u16) -> Result<LogTail, ClientError> {
         self.request(Method::Logs {
             id: id.to_owned(),
@@ -188,12 +212,13 @@ async fn exchange<T: DeserializeOwned>(
     method: Method,
 ) -> Result<T, ClientError> {
     let mut pipe = BufReader::new(pipe);
-    let mut line = serde_json::to_vec(&Request {
+    let line = Zeroizing::new(serde_json::to_vec(&Request {
         protocol: PROTOCOL_VERSION,
         method,
-    })?;
-    line.push(b'\n');
+    })?);
     pipe.write_all(&line).await?;
+    pipe.write_all(b"\n").await?;
+    drop(line);
 
     let mut reply = Vec::new();
     pipe.take(MAX_RESPONSE_BYTES)

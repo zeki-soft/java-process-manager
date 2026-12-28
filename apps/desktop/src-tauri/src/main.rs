@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod log_commands;
+mod settings_commands;
 mod tray;
 
 use std::collections::BTreeMap;
@@ -145,6 +146,10 @@ fn main() {
             log_commands::log_runs,
             log_commands::log_page,
             log_commands::save_log_text,
+            settings_commands::app_settings,
+            settings_commands::save_app_settings,
+            settings_commands::delete_app_settings,
+            settings_commands::pick_app_path,
         ])
         .build(context)
         .expect("GUIを起動できませんでした")
