@@ -12,7 +12,7 @@ use tokio::{
 use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED};
 
 use crate::{
-    apps::{AppStatus, StoppedProcess},
+    apps::{AppStatus, Overview, StoppedProcess},
     java::ProcessList,
     pipe::default_pipe_name,
     protocol::{DaemonInfo, Method, PROTOCOL_VERSION, Request, Response},
@@ -91,6 +91,11 @@ impl Client {
     /// 実行中のJavaプロセスを調べる。
     pub async fn list(&self) -> Result<ProcessList, ClientError> {
         self.request(Method::List).await
+    }
+
+    /// 登録したアプリと、管理対象ではないJavaをまとめて調べる。
+    pub async fn overview(&self) -> Result<Overview, ClientError> {
+        self.request(Method::Overview).await
     }
 
     pub async fn start(&self, id: &str) -> Result<AppStatus, ClientError> {

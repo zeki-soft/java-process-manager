@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -15,6 +15,8 @@ pub enum Method {
     Ping,
     /// 実行中のJavaプロセスを調べる。
     List,
+    /// 画面に出す内容をまとめて返す。
+    Overview,
     /// 登録したアプリを操作する。
     Start {
         id: String,

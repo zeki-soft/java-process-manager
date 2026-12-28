@@ -1,0 +1,126 @@
+import { useEffect, useRef, useState } from "react";
+import { type BackendError, type JavaProcess, stopExternal, toBackendError } from "./backend";
+import { formatPorts, formatTime, UNKNOWN } from "./format";
+
+type Props = {
+  processes: JavaProcess[];
+  disabled: boolean;
+  refresh: () => Promise<void>;
+};
+
+export function ExternalTable({ processes, disabled, refresh }: Props) {
+  const [target, setTarget] = useState<JavaProcess | null>(null);
+  const [stopping, setStopping] = useState<number | null>(null);
+  const [failure, setFailure] = useState<BackendError | null>(null);
+
+  const stop = async ({ pid, startedAt }: JavaProcess) => {
+    setTarget(null);
+    setFailure(null);
+    if (startedAt === null) return;
+    setStopping(pid);
+    try {
+      await stopExternal(pid, startedAt);
+    } catch (error) {
+      setFailure(toBackendError(error));
+    }
+    await refresh();
+    setStopping(null);
+  };
+
+  if (processes.length === 0 && !failure) {
+    return <p className="box empty">ほかに動いているJavaはありません</p>;
+  }
+  return (
+    <div className="box">
+      <p className="warning">
+        このツールで起動したものではありません。止めると、保存していないデータが失われることがあります。
+      </p>
+      {failure && (
+        <pre role="alert" className="failure">
+          {failure.message}
+        </pre>
+      )}
+      <table>
+        <thead>
+          <tr>
+            <th>名前</th>
+            <th>PID</th>
+            <th>ポート</th>
+            <th>起動時刻</th>
+            <th aria-label="操作" />
+          </tr>
+        </thead>
+        <tbody>
+          {processes.map((process) => (
+            <tr key={process.pid}>
+              <td title={process.command ?? undefined}>
+                <span>{process.name}</span>
+                <small>{process.workingDirectory ?? `作業フォルダ ${UNKNOWN}`}</small>
+              </td>
+              <td className="number">{process.pid}</td>
+              <td className="number">{formatPorts(process.ports)}</td>
+              <td className="number">{formatTime(process.startedAt)}</td>
+              <td className="actions">
+                <button
+                  type="button"
+                  className="danger"
+                  // 起動時刻が分からないと、確認した相手と同じかを照合できない。
+                  disabled={disabled || stopping !== null || process.startedAt === null}
+                  onClick={() => setTarget(process)}
+                >
+                  {stopping === process.pid ? "強制終了中…" : "強制終了…"}
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {target && (
+        <ConfirmDialog
+          process={target}
+          disabled={disabled}
+          onCancel={() => setTarget(null)}
+          onConfirm={() => void stop(target)}
+        />
+      )}
+    </div>
+  );
+}
+
+type DialogProps = {
+  process: JavaProcess;
+  disabled: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+};
+
+function ConfirmDialog({ process, disabled, onCancel, onConfirm }: DialogProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  return (
+    <dialog ref={dialog} aria-labelledby="confirm-title" onClose={onCancel}>
+      <h2 id="confirm-title">
+        {process.name}（PID {process.pid}）を強制終了しますか？
+      </h2>
+      <p>終了処理は動きません。保存していないデータは失われます。</p>
+      <dl>
+        <dt>作業フォルダ</dt>
+        <dd>{process.workingDirectory ?? UNKNOWN}</dd>
+        <dt>起動時刻</dt>
+        <dd>{formatTime(process.startedAt)}</dd>
+        <dt>コマンド</dt>
+        <dd className="command">{process.command ?? UNKNOWN}</dd>
+      </dl>
+      <div className="actions">
+        <button type="button" autoFocus onClick={onCancel}>
+          キャンセル
+        </button>
+        <button type="button" className="danger" disabled={disabled} onClick={onConfirm}>
+          強制終了
+        </button>
+      </div>
+    </dialog>
+  );
+}

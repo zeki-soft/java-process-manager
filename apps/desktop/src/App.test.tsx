@@ -1,27 +1,81 @@
 import { invoke } from "@tauri-apps/api/core";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
+import type { AppOverview, JavaProcess, Overview } from "./backend";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
-const info = { version: "0.1.0", protocol: 1, pid: 4321 };
+const app = (id: string, fields: Partial<AppOverview> = {}): AppOverview => ({
+  id,
+  name: `${id}アプリ`,
+  state: "stopped",
+  pid: null,
+  startedAt: null,
+  exitCode: null,
+  exitedAt: null,
+  stopReason: null,
+  workingDirectory: `C:\\work\\${id}`,
+  ports: [],
+  configError: null,
+  ...fields,
+});
+const running: Partial<AppOverview> = {
+  state: "running",
+  pid: 100,
+  startedAt: "2026-12-28T00:00:00Z",
+  ports: [8080],
+};
+const idea: JavaProcess = {
+  pid: 9032,
+  name: "idea64.exe",
+  command: "idea64.exe -Xmx2g",
+  startedAt: "2026-12-28T00:12:00Z",
+  workingDirectory: "C:\\ide",
+  ports: null,
+};
 const notRunning = { code: "not_running", message: "常駐プロセスが動いていません" };
-let running: boolean;
-let canStart: boolean;
 
-const connectCalls = () =>
-  vi.mocked(invoke).mock.calls.filter(([command]) => command === "connect_backend").length;
+let daemon: boolean;
+let data: Overview;
+/** 操作ごとの応答。登録がなければ成功する。 */
+let handlers: Record<string, (args: Record<string, unknown>) => unknown>;
+
+const calls = (name: string) => vi.mocked(invoke).mock.calls.filter(([command]) => command === name);
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+const row = (name: string) => screen.getByText(name).closest("tbody") as HTMLElement;
+const button = (within_: HTMLElement, name: string) =>
+  within(within_).getByRole<HTMLButtonElement>("button", { name });
+const click = async (element: HTMLElement) => {
+  fireEvent.click(element);
+  await advance(0);
+};
+const open = async () => {
+  render(<App />);
+  await advance(0);
+};
 
 beforeEach(() => {
-  vi.useFakeTimers();
-  running = false;
-  canStart = true;
-  vi.mocked(invoke).mockReset().mockImplementation(async (command) => {
-    if (command === "connect_backend" && canStart) running = true;
-    if (!running) throw notRunning;
-    return info;
+  vi.useFakeTimers({ now: new Date("2026-12-28T03:00:00Z") });
+  daemon = false;
+  handlers = {};
+  data = {
+    apps: [
+      app("api", running),
+      app("batch", { state: "failed", exitCode: 4294967295, stopReason: "exited", exitedAt: "2026-12-28T01:00:00Z" }),
+      app("admin"),
+    ],
+    external: [idea],
+    unreadableCount: 130,
+    appsFile: "C:\\config\\apps.json",
+    configError: null,
+  };
+  vi.mocked(invoke).mockReset().mockImplementation(async (command, args) => {
+    const handler = handlers[command];
+    if (handler) return handler(args as Record<string, unknown>);
+    if (command === "connect_backend") daemon = true;
+    if (!daemon) throw notRunning;
+    return command === "overview" ? data : {};
   });
 });
 
@@ -30,46 +84,166 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test("起動すると接続し、バージョンとPIDを表示する", async () => {
-  render(<App />);
-  await advance(0);
+test("登録したアプリと、そのほかのJavaを分けて表示する", async () => {
+  await open();
   expect(screen.getByRole("status").textContent).toBe("バックエンド接続済み");
-  expect(screen.getByText("0.1.0")).toBeTruthy();
-  expect(screen.getByText("4321")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "再接続" })).toBeNull();
+  const api = row("apiアプリ");
+  for (const text of ["C:\\work\\api", "実行中", "100", "8080"]) {
+    expect(within(api).getByText(text)).toBeTruthy();
+  }
+  expect(within(api).queryByRole("button", { name: "起動" })).toBeNull();
+  const batch = row("batchアプリ");
+  expect(within(batch).getByText("異常終了")).toBeTruthy();
+  expect(within(batch).getByText(/終了コード -1/)).toBeTruthy();
+  expect(button(batch, "起動").disabled).toBe(false);
+
+  const external = screen.getByRole("region", { name: /そのほかのJava/ });
+  expect(within(external).getByText("idea64.exe")).toBeTruthy();
+  expect(within(external).getByText("不明")).toBeTruthy();
+  expect(within(external).getByText(/このツールで起動したものではありません/)).toBeTruthy();
+  expect(within(external).queryByRole("button", { name: "再起動" })).toBeNull();
 });
 
-test("切断を検知しても勝手に起動せず、再接続で復帰する", async () => {
-  render(<App />);
+test("状態で絞り込む", async () => {
+  await open();
+  await click(screen.getByRole("button", { name: "異常終了 1" }));
+  expect(screen.queryByText("apiアプリ")).toBeNull();
+  expect(screen.getByText("batchアプリ")).toBeTruthy();
+  expect(screen.getByText("idea64.exe")).toBeTruthy();
+  data = { ...data, apps: [app("api", running)] };
+  await advance(2000);
+  expect(screen.getByText("この状態のアプリはありません")).toBeTruthy();
+});
+
+test("起動中は二重に押せず、終わると状態が変わる", async () => {
+  let finish = () => {};
+  handlers.start_app = () => new Promise<void>((resolve) => (finish = resolve));
+  await open();
+  await click(button(row("adminアプリ"), "起動"));
+  expect(calls("start_app")).toEqual([["start_app", { id: "admin" }]]);
+  expect(within(row("adminアプリ")).getByText("起動中…")).toBeTruthy();
+  expect(button(row("adminアプリ"), "起動").disabled).toBe(true);
+  expect(button(row("apiアプリ"), "停止").disabled).toBe(false);
+
+  data = { ...data, apps: [app("admin", running)] };
+  finish();
   await advance(0);
-  running = false;
+  expect(within(row("adminアプリ")).getByText("実行中")).toBeTruthy();
+});
+
+test("操作の前に始めた更新が後から届いても、表示を戻さない", async () => {
+  await open();
+  const old = data;
+  let deliverOld = () => {};
+  handlers.overview = () => new Promise((resolve) => (deliverOld = () => resolve(old)));
+  await advance(2000);
+  delete handlers.overview;
+  data = { ...data, apps: [app("admin", running)] };
+  await click(button(row("adminアプリ"), "起動"));
+  expect(within(row("adminアプリ")).getByText("実行中")).toBeTruthy();
+  deliverOld();
+  await advance(0);
+  expect(within(row("adminアプリ")).getByText("実行中")).toBeTruthy();
+});
+
+test("起動の失敗を行の下に示し、次の操作で消す", async () => {
+  handlers.start_app = () => {
+    throw { code: "app_start_failed", message: "起動できません\n--- err.log\nport in use" };
+  };
+  await open();
+  await click(button(row("adminアプリ"), "起動"));
+  expect(within(row("adminアプリ")).getByRole("alert").textContent).toContain("port in use");
+  delete handlers.start_app;
+  await click(button(row("adminアプリ"), "起動"));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("正常終了しないときだけ、強制終了を選べる", async () => {
+  handlers.stop_app = ({ force }) => {
+    if (!force) throw { code: "stop_timeout", message: "10秒待っても終了しません" };
+  };
+  await open();
+  expect(within(row("apiアプリ")).queryByRole("button", { name: "強制終了" })).toBeNull();
+  await click(button(row("apiアプリ"), "停止"));
+  await click(button(row("apiアプリ"), "強制終了"));
+  expect(calls("stop_app").map(([, args]) => args)).toEqual([
+    { id: "api", force: false },
+    { id: "api", force: true },
+  ]);
+
+  // 時間切れの後で自分から終了したら、古い案内は消す。
+  await click(button(row("apiアプリ"), "停止"));
+  expect(screen.getByRole("alert")).toBeTruthy();
+  data = { ...data, apps: [app("api", { stopReason: "requested", exitCode: 130 })] };
+  await advance(2000);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("外部起動は、確認してから起動時刻を添えて強制終了する", async () => {
+  await open();
+  const external = screen.getByRole("region", { name: /そのほかのJava/ });
+  await click(button(external, "強制終了…"));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain("9032");
+  expect(dialog.textContent).toContain("idea64.exe -Xmx2g");
+  await click(button(dialog, "キャンセル"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(calls("stop_external")).toHaveLength(0);
+
+  handlers.stop_external = () => {
+    throw { code: "process_not_found", message: "もうありません" };
+  };
+  await click(button(external, "強制終了…"));
+  await click(button(screen.getByRole("dialog"), "強制終了"));
+  expect(calls("stop_external")[0][1]).toEqual({ pid: 9032, startedAt: idea.startedAt });
+  expect(within(external).getByRole("alert").textContent).toContain("もうありません");
+});
+
+test("切断したら最後の一覧を残して操作を止め、再接続で戻る", async () => {
+  await open();
+  daemon = false;
   await advance(2000);
   expect(screen.getByRole("status").textContent).toBe("未接続");
-  expect(screen.getByText(notRunning.message)).toBeTruthy();
+  expect(screen.getByText(/最新ではありません/).textContent).toContain(notRunning.message);
+  expect(button(row("apiアプリ"), "停止").disabled).toBe(true);
   await advance(10_000);
-  expect(screen.getByRole("status").textContent).toBe("未接続");
-  expect(connectCalls()).toBe(1);
+  expect(calls("connect_backend")).toHaveLength(1);
 
-  fireEvent.click(screen.getByRole("button", { name: "再接続" }));
-  await advance(0);
+  await click(screen.getByRole("button", { name: "再接続" }));
   expect(screen.getByRole("status").textContent).toBe("バックエンド接続済み");
-  expect(connectCalls()).toBe(2);
+  expect(screen.queryByText(/最新ではありません/)).toBeNull();
+  expect(button(row("apiアプリ"), "停止").disabled).toBe(false);
 });
 
-test("最初の接続に失敗しても、画面と再接続ボタンを表示する", async () => {
-  canStart = false;
-  render(<App />);
-  await advance(0);
+test("最初の接続に失敗しても、理由と再接続を示す", async () => {
+  handlers.connect_backend = () => {
+    throw { code: "daemon_not_found", message: "実行ファイルが見つかりません" };
+  };
+  await open();
   expect(screen.getByRole("status").textContent).toBe("未接続");
-  expect(screen.getByRole("button", { name: "再接続" })).toBeTruthy();
-});
-
-test("CLIなどが常駐プロセスを起動すると、接続済みに戻る", async () => {
-  canStart = false;
-  render(<App />);
-  await advance(0);
-  running = true;
+  expect(screen.getByText(/実行ファイルが見つかりません/)).toBeTruthy();
+  // CLIなどが常駐プロセスを起動したら、自動でつながる。
+  daemon = true;
   await advance(2000);
   expect(screen.getByRole("status").textContent).toBe("バックエンド接続済み");
-  expect(connectCalls()).toBe(1);
+});
+
+test("設定の誤りを示し、起動させない", async () => {
+  data = {
+    ...data,
+    apps: [app("admin", { configError: "jarが見つかりません" })],
+    configError: "idのない登録が1件あります",
+  };
+  await open();
+  expect(within(row("adminアプリ")).getByText("設定エラー")).toBeTruthy();
+  expect(within(row("adminアプリ")).getByText("jarが見つかりません")).toBeTruthy();
+  expect(button(row("adminアプリ"), "起動").disabled).toBe(true);
+  expect(screen.getByText("idのない登録が1件あります")).toBeTruthy();
+});
+
+test("何もないときは、登録の場所を案内する", async () => {
+  data = { ...data, apps: [], external: [], unreadableCount: 0 };
+  await open();
+  expect(screen.getByText("C:\\config\\apps.json")).toBeTruthy();
+  expect(screen.getByText("ほかに動いているJavaはありません")).toBeTruthy();
 });
