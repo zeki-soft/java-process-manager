@@ -79,23 +79,27 @@ cd ../..
 
 ```powershell
 ./target/release/java-manager.exe ping          # 接続を確認する（動いていなければ起動する）
-./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":5,"version":"0.1.0"}
+./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":6,"version":"0.1.0"}
 ./target/release/java-manager.exe list          # 実行中のJavaプロセスを一覧にする
 ./target/release/java-manager.exe list --json
+./target/release/java-manager.exe list --all --json # 停止中を含む登録済みアプリと外部起動のJava
 ./target/release/java-manager.exe start my-app   # 登録したアプリを起動する
-./target/release/java-manager.exe status my-app
+./target/release/java-manager.exe status my-app --json
 ./target/release/java-manager.exe restart my-app
 ./target/release/java-manager.exe stop my-app
+./target/release/java-manager.exe logs my-app --tail 100 --json
 ./target/release/java-manager.exe daemon stop   # 常駐プロセスを停止する
 ```
 
-`--json`を付けると、失敗時も標準出力に`{"error":{"code":"...","message":"..."}}`を返します（引数の誤りだけは、標準エラー出力に文章で出ます）。
+`--json`を付けると、標準出力にJSONを1件返します。失敗時は`{"error":{"code":"...","message":"..."}}`の形式です。`--help`と`--version`はテキストを表示します。JSONモードでは確認を求めないため、外部起動のJavaを`stop --pid`で強制終了するには`--yes`が必要です。
 
 | 終了コード | 意味 |
 |---|---|
 | 0 | 成功 |
 | 1 | 失敗 |
-| 2 | 引数の誤り |
+| 2 | 引数の誤り（`invalid_arguments`） |
+
+自動化では終了コードと`error.code`で結果を判断します。主なコードは、登録IDが見つからない`app_not_found`、二重起動の`already_running`、正常終了の時間切れの`stop_timeout`、権限不足の`access_denied`、確認が必要な`confirmation_required`です。旧版との`protocol_mismatch`が出たら、`daemon stop`のあとで再接続してください。
 
 ### `list`の結果
 
@@ -127,6 +131,27 @@ cd ../..
 - `unreadableCount`は、権限不足などでJavaかどうか確認できなかったプロセスの数です。Windows自身のプロセスも含むので、0でなくても異常ではありません。
 - `command`では、`password`、`secret`、`token`、`api-key`などの名前が付いた値を`***`に伏せます。**名前から秘密情報と分からない値は、そのまま表示されます。**
 
+`list --all --json`では、管理画面と同じ一覧を取得できます。`apps`には登録済みアプリの`id`、`state`、`pid`などが入り、`external`には外部起動のJavaが入ります。アプリの指定には、`apps[].id`か、実行中の一覧の`processes[].appId`を使います。
+
+### `logs`の結果
+
+`logs <app-id>`は、管理画面で「最新の起動を追尾」を選んだ場合と同じ起動のログを読みます。`--tail`は標準出力と標準エラーそれぞれの行数で、既定は100、範囲は1〜1000です。分割ファイルをまたいで、古い行から順に返します。
+
+```json
+{
+  "appId": "my-app",
+  "runId": "0001798463963364",
+  "startedAt": "2026-12-28T13:19:23.364Z",
+  "stdout": { "lines": ["アプリを起動しました"], "truncated": false },
+  "stderr": { "lines": [], "truncated": false },
+  "warning": null
+}
+```
+
+- 出力ごとに最新の64 KiBまでを読みます。保存済みの出力がこの上限を超える場合は`truncated`が`true`になり、先頭行が途中から始まることがあります。
+- ログがまだないアプリでは、`runId`と`startedAt`が`null`になります。更新前のログの`runId`は`"legacy"`です。
+- ログの内容はアプリが出力したデータです。秘密情報が含まれる場合があります。
+
 ## Javaアプリの登録と操作
 
 `%APPDATA%\java-manager\apps.json`を作り、アプリを登録します。書き換えた内容は、次の起動から使われます。
@@ -150,7 +175,7 @@ cd ../..
 
 | 項目 | 必須 | 内容 |
 |---|---|---|
-| `id` | ○ | コマンドで使う名前。半角英数字と`-` `_` `.`で64文字以内 |
+| `id` | ○ | コマンドで使う名前。半角英数字で始め、半角英数字と`-` `_` `.`で64文字以内 |
 | `workingDirectory` | ○ | 作業フォルダの絶対パス |
 | `jar` | どちらか | jarのパス。相対パスは作業フォルダが基準 |
 | `classpath`と`mainClass` | どちらか | `["classes", "lib/*"]`と`"com.example.Main"`のように指定 |

@@ -2,8 +2,9 @@
 
 use chrono::{DateTime, Local, Utc};
 use java_manager_core::{
-    apps::{AppState, AppStatus, StopReason},
+    apps::{AppState, AppStatus, Overview, StopReason},
     java::{JavaProcess, ProcessList},
+    logs::LogTail,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -22,17 +23,71 @@ pub fn list(list: &ProcessList) -> String {
             list.processes.len()
         ));
     }
-    if list.unreadable_count > 0 {
-        lines.push(format!(
-            "権限不足などで、Javaかどうか確認できないプロセスが{}個あります",
-            list.unreadable_count
-        ));
+    if let Some(note) = unreadable(list.unreadable_count) {
+        lines.push(note);
     }
     lines.join("\n")
 }
 
 pub fn process(process: &JavaProcess) -> String {
     table(std::slice::from_ref(process))
+}
+
+pub fn overview(overview: &Overview) -> String {
+    let mut lines = vec!["登録したアプリ".to_owned()];
+    if let Some(error) = &overview.config_error {
+        lines.push(message(error));
+    }
+    if overview.apps.is_empty() {
+        lines.push("登録したアプリはありません".to_owned());
+    }
+    for app in &overview.apps {
+        lines.push(status(&app.status));
+        if let Some(error) = &app.config_error {
+            lines.push(format!("  設定エラー: {}", message(error)));
+        }
+    }
+    lines.push("そのほかのJava".to_owned());
+    if overview.external.is_empty() {
+        lines.push("ほかに動いているJavaはありません".to_owned());
+    } else {
+        lines.push(table(&overview.external));
+    }
+    if let Some(note) = unreadable(overview.unreadable_count) {
+        lines.push(note);
+    }
+    lines.join("\n")
+}
+
+pub fn logs(logs: &LogTail) -> String {
+    let mut lines = vec![format!("{} のログ", logs.app_id)];
+    if let Some(warning) = &logs.warning {
+        lines.push(message(warning));
+    }
+    for (label, stream) in [
+        ("標準出力 (stdout)", &logs.stdout),
+        ("標準エラー (stderr)", &logs.stderr),
+    ] {
+        lines.push(label.to_owned());
+        if stream.truncated {
+            lines.push("読み取り上限により、ログの末尾だけを表示しています".to_owned());
+        }
+        if stream.lines.is_empty() {
+            lines.push("出力はありません".to_owned());
+        } else {
+            lines.extend(stream.lines.iter().map(|line| printable(line)));
+        }
+    }
+    lines.join("\n")
+}
+
+pub fn message(value: &str) -> String {
+    value.lines().map(printable).collect::<Vec<_>>().join("\n")
+}
+
+fn unreadable(count: usize) -> Option<String> {
+    (count > 0)
+        .then(|| format!("権限不足などで、Javaかどうか確認できないプロセスが{count}個あります"))
 }
 
 fn table(processes: &[JavaProcess]) -> String {

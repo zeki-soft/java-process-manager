@@ -3,15 +3,18 @@
 mod text;
 
 use std::{
-    io::{IsTerminal, Write, stderr, stdin},
+    env,
+    io::{IsTerminal, Write, stderr, stdin, stdout},
     process::ExitCode,
 };
 
 use clap::{Args, Parser, Subcommand};
 use java_manager_core::{
+    apps::is_valid_id,
     client::{Client, ClientError},
     java::JavaProcess,
     launch,
+    logs::MAX_TAIL_LINES,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -31,15 +34,36 @@ enum Command {
     /// 常駐プロセスへの接続を確認する（動いていなければ起動する）
     Ping,
     /// 実行中のJavaプロセスを一覧にする
-    List,
+    List {
+        /// 停止中を含む登録済みアプリと、外部起動のJavaを表示する
+        #[arg(long)]
+        all: bool,
+    },
     /// 登録したアプリを起動する
-    Start { app_id: String },
+    Start {
+        #[arg(value_parser = parse_app_id)]
+        app_id: String,
+    },
     /// アプリに正常終了を頼み、終わるまで待つ
     Stop(StopArgs),
     /// アプリを正常終了させてから起動する
-    Restart { app_id: String },
+    Restart {
+        #[arg(value_parser = parse_app_id)]
+        app_id: String,
+    },
     /// アプリの状態を表示する
-    Status { app_id: String },
+    Status {
+        #[arg(value_parser = parse_app_id)]
+        app_id: String,
+    },
+    /// 登録したアプリの最新の起動のログを読む
+    Logs {
+        #[arg(value_parser = parse_app_id)]
+        app_id: String,
+        /// 標準出力と標準エラー、それぞれの末尾の行数
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u16).range(1..=i64::from(MAX_TAIL_LINES)))]
+        tail: u16,
+    },
     /// 常駐プロセスを操作する
     #[command(subcommand)]
     Daemon(DaemonCommand),
@@ -47,13 +71,13 @@ enum Command {
 
 #[derive(Args)]
 struct StopArgs {
-    #[arg(required_unless_present = "pid")]
+    #[arg(required_unless_present = "pid", value_parser = parse_app_id)]
     app_id: Option<String>,
     /// 終了を頼まず、子プロセスごと強制終了する
     #[arg(long)]
     force: bool,
     /// 管理対象ではないJavaプロセスを強制終了する
-    #[arg(long, conflicts_with_all = ["app_id", "force"])]
+    #[arg(long, conflicts_with_all = ["app_id", "force"], value_parser = clap::value_parser!(u32).range(1..))]
     pid: Option<u32>,
     /// --pidの確認を省く
     #[arg(long, requires = "pid", conflicts_with = "app_id")]
@@ -90,33 +114,69 @@ impl From<ClientError> for Failure {
 /// JSON用の値と、人向けの文。
 type Success = (Value, String);
 
+fn parse_app_id(id: &str) -> Result<String, &'static str> {
+    if is_valid_id(id) {
+        Ok(id.to_owned())
+    } else {
+        Err("アプリIDは半角英数字と - _ . を使い、半角英数字から始めて64文字以内にしてください")
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
-    match run(cli.command).await {
-        Ok((value, text)) => {
-            if cli.json {
-                println!("{value}");
+    let args = env::args_os().collect::<Vec<_>>();
+    let cli = match Cli::try_parse_from(&args) {
+        Ok(cli) => cli,
+        Err(error) => {
+            let code = error.exit_code() as u8;
+            // 構文解析に失敗したときも、オプションとしての --json を尊重する。
+            let json = args
+                .iter()
+                .skip(1)
+                .take_while(|arg| *arg != "--")
+                .any(|arg| arg == "--json");
+            if json && error.use_stderr() {
+                let _ = write_error_json("invalid_arguments", &error.to_string());
             } else {
-                println!("{text}");
+                let _ = error.print();
             }
-            ExitCode::SUCCESS
+            return ExitCode::from(code);
+        }
+    };
+    match run(cli.command, cli.json).await {
+        Ok((value, text)) => {
+            let written = if cli.json {
+                writeln!(stdout().lock(), "{value}")
+            } else {
+                writeln!(stdout().lock(), "{text}")
+            };
+            if written.is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                let _ = writeln!(stderr().lock(), "結果を標準出力に書き込めませんでした");
+                ExitCode::FAILURE
+            }
         }
         Err(Failure { code, message }) => {
             if cli.json {
-                println!(
-                    "{}",
-                    json!({ "error": { "code": code, "message": message } })
-                );
+                let _ = write_error_json(&code, &message);
             } else {
-                eprintln!("エラー: {message}");
+                let _ = writeln!(stderr().lock(), "エラー: {}", text::message(&message));
             }
             ExitCode::FAILURE
         }
     }
 }
 
-async fn run(command: Command) -> Result<Success, Failure> {
+fn write_error_json(code: &str, message: &str) -> std::io::Result<()> {
+    writeln!(
+        stdout().lock(),
+        "{}",
+        json!({ "error": { "code": code, "message": message } })
+    )
+}
+
+async fn run(command: Command, json: bool) -> Result<Success, Failure> {
     let client = Client::for_current_user()?;
     if let Command::Daemon(DaemonCommand::Stop) = command {
         return Ok(match launch::stop(&client).await? {
@@ -140,7 +200,12 @@ async fn run(command: Command) -> Result<Success, Failure> {
             );
             success(info, text)
         }
-        Command::List => {
+        Command::List { all: true } => {
+            let overview = client.overview().await?;
+            let text = text::overview(&overview);
+            success(overview, text)
+        }
+        Command::List { all: false } => {
             let list = client.list().await?;
             let text = text::list(&list);
             success(list, text)
@@ -148,11 +213,16 @@ async fn run(command: Command) -> Result<Success, Failure> {
         Command::Start { app_id } => app(client.start(&app_id).await?),
         Command::Restart { app_id } => app(client.restart(&app_id).await?),
         Command::Status { app_id } => app(client.status(&app_id).await?),
+        Command::Logs { app_id, tail } => {
+            let logs = client.logs(&app_id, tail).await?;
+            let text = text::logs(&logs);
+            success(logs, text)
+        }
         Command::Stop(StopArgs {
             pid: Some(pid),
             yes,
             ..
-        }) => stop_external(&client, pid, yes).await,
+        }) => stop_external(&client, pid, yes, !json).await,
         Command::Stop(StopArgs { app_id, force, .. }) => {
             let app_id = app_id.expect("clapが、app_idかpidのどちらかを必須にしている");
             app(client.stop(&app_id, force).await?)
@@ -171,7 +241,12 @@ fn app(status: java_manager_core::apps::AppStatus) -> Result<Success, Failure> {
     success(status, text)
 }
 
-async fn stop_external(client: &Client, pid: u32, yes: bool) -> Result<Success, Failure> {
+async fn stop_external(
+    client: &Client,
+    pid: u32,
+    yes: bool,
+    interactive: bool,
+) -> Result<Success, Failure> {
     let processes = client.list().await?.processes;
     let Some(process) = processes.iter().find(|process| process.pid == pid) else {
         return Err(Failure::new(
@@ -187,15 +262,15 @@ async fn stop_external(client: &Client, pid: u32, yes: bool) -> Result<Success, 
     };
     // 管理対象なら、確認を求めるまでもなく常駐プロセスが断る。
     if !yes && !process.managed {
-        confirm(process)?;
+        confirm(process, interactive)?;
     }
     let stopped = client.stop_external(pid, started_at).await?;
     success(stopped, format!("PID {pid} を強制終了しました"))
 }
 
-fn confirm(process: &JavaProcess) -> Result<(), Failure> {
+fn confirm(process: &JavaProcess, interactive: bool) -> Result<(), Failure> {
     let details = text::process(process);
-    if !stdin().is_terminal() {
+    if !interactive || !stdin().is_terminal() {
         return Err(Failure::new(
             "confirmation_required",
             format!(

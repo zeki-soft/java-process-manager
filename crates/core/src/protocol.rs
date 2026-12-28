@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -30,6 +30,11 @@ pub enum Method {
     },
     Status {
         id: String,
+    },
+    /// 最新の起動の標準出力と標準エラーの末尾を読む。
+    Logs {
+        id: String,
+        lines: u16,
     },
     /// 管理対象ではないJavaを強制終了する。起動時刻は、確認した相手と同じかの照合に使う。
     StopExternal {
