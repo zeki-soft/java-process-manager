@@ -5,6 +5,7 @@ use std::{env, io, process::ExitCode};
 
 use java_manager_core::{
     apps::SEND_CTRL_C_ARG,
+    logs::{COLLECT_ARG, collect},
     paths::Paths,
     pipe::default_pipe_name,
     process::{accept_ctrl_c_in_children, send_ctrl_c},
@@ -17,6 +18,10 @@ fn main() -> ExitCode {
         [flag, pid] if flag == SEND_CTRL_C_ARG => {
             pid.parse().map_err(io::Error::other).and_then(send_ctrl_c)
         }
+        [flag, id, run, days] if flag == COLLECT_ARG => days
+            .parse()
+            .map_err(io::Error::other)
+            .and_then(|days| collect(&Paths::for_current_user()?, id, run, days)),
         _ => run(),
     };
     match result {

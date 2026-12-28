@@ -4,11 +4,11 @@ mod config;
 mod output;
 mod state;
 
+pub(crate) use config::is_valid_id;
+
 use std::{
     collections::HashMap,
-    env,
-    fs::{self, File},
-    io,
+    env, io,
     os::windows::{io::OwnedHandle, process::CommandExt},
     process::{Command, Stdio},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -21,6 +21,7 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::{
     java::{self, JavaProcess, ProcessList},
+    logs,
     paths::Paths,
     process::ProcessHandle,
 };
@@ -148,7 +149,11 @@ impl Manager {
         };
         for (id, record) in &mut inner.records {
             let Record::Running {
-                name, pid, created, ..
+                name,
+                pid,
+                created,
+                log_run,
+                ..
             } = record
             else {
                 continue;
@@ -166,6 +171,7 @@ impl Manager {
                         exit_code: None,
                         exited_at: None,
                         reason: StopReason::Unknown,
+                        log_run: log_run.take(),
                     }
                 }
             }
@@ -188,6 +194,10 @@ impl Manager {
             name: config.name.unwrap_or_else(|| id.to_owned()),
             ..self.blank_status(id)
         })
+    }
+
+    pub(crate) fn prune_logs(&self) {
+        logs::prune(&self.paths);
     }
 
     pub async fn start(&self, id: &str) -> Result<AppStatus, AppError> {
@@ -341,24 +351,28 @@ impl Manager {
             let message = format!("アプリ「{id}」を起動できません: {message}");
             AppError::new("app_start_failed", message)
         };
-        let (stdout, stderr) = self.paths.logs(id);
-        if let Some(folder) = stdout.parent() {
-            fs::create_dir_all(folder).map_err(|e| failed(e.to_string()))?;
-        }
-        let open =
-            |path| File::create(path).map_err(|e| failed(format!("出力を保存できません: {e}")));
+        let (paths, app_id) = (self.paths.clone(), id.to_owned());
+        let days = config.log_retention_days.unwrap_or(logs::DEFAULT_DAYS);
+        let capture =
+            tokio::task::spawn_blocking(move || logs::launch_collector(&paths, &app_id, days))
+                .await
+                .map_err(|e| failed(e.to_string()))?
+                .map_err(|e| failed(format!("ログの収集を始められません: {e}")))?;
+        let (stdout, stderr) = capture.files;
         // 専用の隠しコンソールを持たせ、停止のときにそこへCtrl+Cを送る。
         let child = command
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
-            .stdout(open(&stdout)?)
-            .stderr(open(&stderr)?)
+            .stdout(capture.stdout)
+            .stderr(capture.stderr)
             .spawn()
             .map_err(|e| failed(e.to_string()))?;
+        // Javaの終了時に収集プロセスへEOFが届くよう、親側の書き口を手放す。
+        drop(command);
         let process = Arc::new(ProcessHandle::new(child.id(), OwnedHandle::from(child)));
 
         let name = config.name.unwrap_or_else(|| id.to_owned());
-        if let Err(e) = self.remember(id, name, &process) {
+        if let Err(e) = self.remember(id, name, capture.run, &process) {
             // 記録できないと、常駐プロセスが入れ替わったときに管理を引き継げない。
             let _ = process.terminate_tree();
             return Err(failed(format!("状態を保存できません: {e}")));
@@ -367,6 +381,7 @@ impl Manager {
         let _ = process.wait(STARTUP_WINDOW).await;
         let status = self.status(id)?;
         if status.state == AppState::Failed {
+            let _ = capture.worker.wait(Duration::from_secs(1)).await;
             let code = status.exit_code.unwrap_or_default();
             let mut message = format!("すぐに終了しました（終了コード {}）", code.cast_signed());
             for file in [&stderr, &stdout] {
@@ -380,12 +395,19 @@ impl Manager {
         Ok(status)
     }
 
-    fn remember(&self, id: &str, name: String, process: &Arc<ProcessHandle>) -> io::Result<()> {
+    fn remember(
+        &self,
+        id: &str,
+        name: String,
+        log_run: String,
+        process: &Arc<ProcessHandle>,
+    ) -> io::Result<()> {
         let record = Record::Running {
             name,
             pid: process.pid,
             created: process.created()?,
             stop_requested: None,
+            log_run: Some(log_run),
         };
         let mut inner = self.lock();
         let previous = inner.records.insert(id.to_owned(), record);
@@ -470,6 +492,7 @@ impl Manager {
                 && let Record::Running {
                     name,
                     stop_requested,
+                    log_run,
                     ..
                 } = record
             {
@@ -478,6 +501,7 @@ impl Manager {
                     exit_code: Some(exit.code),
                     exited_at: exit.at,
                     reason: stop_requested.unwrap_or(StopReason::Exited),
+                    log_run: log_run.take(),
                 };
             }
             false
@@ -518,7 +542,12 @@ impl Manager {
     }
 
     fn describe(&self, id: &str, record: &Record) -> AppStatus {
-        let blank = self.blank_status(id);
+        let (stdout, stderr) = logs::status_files(&self.paths, id, record.log_run());
+        let blank = AppStatus {
+            stdout_log: stdout.to_string_lossy().into_owned(),
+            stderr_log: stderr.to_string_lossy().into_owned(),
+            ..self.blank_status(id)
+        };
         match record.clone() {
             Record::Running {
                 name, pid, created, ..
@@ -534,6 +563,7 @@ impl Manager {
                 exit_code,
                 exited_at,
                 reason,
+                ..
             } => AppStatus {
                 name,
                 state: match (reason, exit_code) {

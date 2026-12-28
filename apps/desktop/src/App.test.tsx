@@ -194,6 +194,7 @@ test("トレイで失敗した停止の理由を表示し、画面から強制�
 test("外部起動は、確認してから起動時刻を添えて強制終了する", async () => {
   await open();
   const external = screen.getByRole("region", { name: /そのほかのJava/ });
+  expect(within(external).getByText(/外部起動のJavaの標準出力と標準エラーは取得できません/)).toBeTruthy();
   await click(button(external, "強制終了…"));
   const dialog = screen.getByRole("dialog");
   expect(dialog.textContent).toContain("9032");
@@ -209,6 +210,31 @@ test("外部起動は、確認してから起動時刻を添えて強制終了�
   await click(button(screen.getByRole("dialog"), "強制終了"));
   expect(calls("stop_external")[0][1]).toEqual({ pid: 9032, startedAt: idea.startedAt });
   expect(within(external).getByRole("alert").textContent).toContain("もうありません");
+});
+
+test("ログを追尾し、出力種別と起動履歴を切り替えて表示中の内容を保存する", async () => {
+  handlers.log_runs = () => [
+    { id: "latest", startedAt: "2026-12-28T03:00:00Z" },
+    { id: "older", startedAt: "2026-12-27T03:00:00Z" },
+  ];
+  handlers.log_page = ({ run, stream }) => ({ text: `${run} ${stream}`, start: 20, end: 40, size: 40, segments: [], warning: null });
+  handlers.save_log_text = () => true;
+  await open();
+  await click(button(row("apiアプリ"), "ログ"));
+  const dialog = screen.getByRole("dialog", { name: "apiアプリのコンソールログ" });
+  expect(within(dialog).getByText("latest stdout")).toBeTruthy();
+  await advance(1000);
+  expect(calls("log_page")).toHaveLength(2);
+  await click(button(dialog, "標準エラー (stderr)"));
+  expect(within(dialog).getByText("latest stderr")).toBeTruthy();
+  fireEvent.change(within(dialog).getByLabelText("起動履歴"), { target: { value: "older" } });
+  await advance(0);
+  expect(within(dialog).getByText("older stderr")).toBeTruthy();
+  await click(button(dialog, "表示を保存…"));
+  expect(calls("save_log_text")).toEqual([["save_log_text", { text: "older stderr" }]]);
+  expect(within(dialog).getByRole("status").textContent).toContain("保存しました");
+  await click(button(dialog, "閉じる"));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("切断したら最後の一覧を残して操作を止め、再接続で戻る", async () => {

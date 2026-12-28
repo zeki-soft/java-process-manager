@@ -12,6 +12,7 @@ chrono = { version = "0.4", default-features = false, features = ["serde"] }
 java-manager-core.workspace = true
 serde.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 tokio.workspace = true
 tray-icon = { version = "0.27", default-features = false }

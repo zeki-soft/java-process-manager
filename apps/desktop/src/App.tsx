@@ -1,5 +1,8 @@
+import { useState } from "react";
 import { AppTable } from "./AppTable";
+import type { AppOverview } from "./backend";
 import { ExternalTable } from "./ExternalTable";
+import { LogDialog } from "./LogDialog";
 import { useOverview } from "./useOverview";
 
 const LABELS = {
@@ -10,6 +13,7 @@ const LABELS = {
 
 export default function App() {
   const { overview, updatedAt, connection, refresh, connect } = useOverview();
+  const [logApp, setLogApp] = useState<AppOverview | null>(null);
   const disabled = connection.state !== "connected";
 
   return (
@@ -48,6 +52,7 @@ export default function App() {
               trayErrors={overview.trayErrors}
               disabled={disabled}
               refresh={refresh}
+              showLogs={setLogApp}
             />
           </section>
           <section aria-labelledby="external-title">
@@ -63,6 +68,7 @@ export default function App() {
           </section>
         </>
       )}
+      {logApp && <LogDialog app={logApp} onClose={() => setLogApp(null)} />}
     </main>
   );
 }
