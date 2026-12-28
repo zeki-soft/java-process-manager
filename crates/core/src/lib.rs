@@ -2,6 +2,7 @@
 
 pub mod apps;
 pub mod client;
+pub mod git;
 pub mod java;
 pub mod launch;
 pub mod logs;

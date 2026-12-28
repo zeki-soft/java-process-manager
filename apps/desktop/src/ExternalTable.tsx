@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { type BackendError, type JavaProcess, stopExternal, toBackendError } from "./backend";
+import { type BackendError, type JavaProcess, gitLabel, stopExternal, toBackendError } from "./backend";
 import { formatPorts, formatTime, UNKNOWN } from "./format";
 
 type Props = {
@@ -55,7 +55,17 @@ export function ExternalTable({ processes, disabled, refresh }: Props) {
           {processes.map((process) => (
             <tr key={process.pid}>
               <td title={process.command ?? undefined}>
-                <span>{process.name}</span>
+                <div className="app-title">
+                  <span>{process.name}</span>
+                  {process.git && (
+                    <span className="git-badge" title={process.git.worktreePath}>
+                      {gitLabel(process.git)}
+                    </span>
+                  )}
+                  {process.workingDirectoryMissing && (
+                    <span className="git-badge missing">削除済みフォルダ</span>
+                  )}
+                </div>
                 <small>{process.workingDirectory ?? `作業フォルダ ${UNKNOWN}`}</small>
               </td>
               <td className="number">{process.pid}</td>

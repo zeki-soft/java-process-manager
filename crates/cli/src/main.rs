@@ -43,6 +43,9 @@ enum Command {
     Start {
         #[arg(value_parser = parse_app_id)]
         app_id: String,
+        /// 予定TCPポートの重複警告を無視して起動する
+        #[arg(long)]
+        allow_port_conflict: bool,
     },
     /// アプリに正常終了を頼み、終わるまで待つ
     Stop(StopArgs),
@@ -50,6 +53,9 @@ enum Command {
     Restart {
         #[arg(value_parser = parse_app_id)]
         app_id: String,
+        /// 予定TCPポートの重複警告を無視して再起動する
+        #[arg(long)]
+        allow_port_conflict: bool,
     },
     /// アプリの状態を表示する
     Status {
@@ -210,8 +216,14 @@ async fn run(command: Command, json: bool) -> Result<Success, Failure> {
             let text = text::list(&list);
             success(list, text)
         }
-        Command::Start { app_id } => app(client.start(&app_id).await?),
-        Command::Restart { app_id } => app(client.restart(&app_id).await?),
+        Command::Start {
+            app_id,
+            allow_port_conflict,
+        } => app(client.start(&app_id, allow_port_conflict).await?),
+        Command::Restart {
+            app_id,
+            allow_port_conflict,
+        } => app(client.restart(&app_id, allow_port_conflict).await?),
         Command::Status { app_id } => app(client.status(&app_id).await?),
         Command::Logs { app_id, tail } => {
             let logs = client.logs(&app_id, tail).await?;

@@ -248,6 +248,90 @@ test("正常終了しないときだけ、強制終了を選べる", async () =>
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+test("Gitワークツリー情報と削除済みワークツリーの残存プロセス警告を表示する", async () => {
+  data = {
+    ...data,
+    apps: [
+      app("wt-a", {
+        ...running,
+        git: {
+          repository: "demo-repo",
+          worktreePath: "C:\\work\\demo-repo-feature",
+          branch: "feature/a",
+          missing: true,
+        },
+        orphanedWorktree: true,
+        portWarnings: ["TCPポート 8080 はアプリ「wt-b」でも使用予定です。"],
+      }),
+    ],
+    external: [
+      {
+        ...idea,
+        git: { repository: "ext-repo", worktreePath: "C:\\work\\ext", branch: "main" },
+        workingDirectoryMissing: true,
+      },
+    ],
+  };
+  await open();
+  expect(within(row("wt-aアプリ")).getByText("demo-repo @ feature/a")).toBeTruthy();
+  expect(within(row("wt-aアプリ")).getByText("削除済みワークツリー")).toBeTruthy();
+  expect(screen.getByText(/削除済みワークツリーの残存プロセスです/)).toBeTruthy();
+  expect(screen.getByText(/TCPポート 8080/)).toBeTruthy();
+  expect(screen.getByText("ext-repo @ main")).toBeTruthy();
+  expect(screen.getByText("削除済みフォルダ")).toBeTruthy();
+});
+
+test("起動前のポート重複エラーから警告を無視して起動できる", async () => {
+  handlers.start_app = ({ allowPortConflict }) => {
+    if (!allowPortConflict) {
+      throw { code: "port_conflict", message: "起動前にポートの重複を検出しました:\nTCPポート 8080 はアプリ「api」が使用中です。" };
+    }
+  };
+  await open();
+  await click(button(row("adminアプリ"), "起動"));
+  expect(within(row("adminアプリ")).getByRole("alert").textContent).toContain("TCPポート 8080");
+  await click(button(row("adminアプリ"), "警告を無視して起動"));
+  expect(calls("start_app").map(([, args]) => args)).toEqual([
+    { id: "admin" },
+    { id: "admin", allowPortConflict: true },
+  ]);
+});
+
+test("設定画面でGitワークツリーを検出し、別ワークツリー用に複製して保存できる", async () => {
+  handlers.app_settings = () => ({ revision: "known", config: formData, protectedEnv: [], configError: null });
+  handlers.inspect_git = () => ({
+    current: { repository: "demo-repo", worktreePath: "C:\\work\\demo-main", branch: "main" },
+    worktrees: [
+      { repository: "demo-repo", worktreePath: "C:\\work\\demo-main", branch: "main" },
+      { repository: "demo-repo", worktreePath: "C:\\work\\demo-feat", branch: "feature/b" },
+    ],
+  });
+  handlers.save_app_settings = () => ({ saved: true, warnings: [] });
+  await open();
+  await click(button(row("apiアプリ"), "設定"));
+  const dialog = screen.getByRole("dialog", { name: "apiアプリの設定" });
+  await click(button(dialog, "別ワークツリー用に複製"));
+  expect(within(dialog).getByLabelText<HTMLInputElement>("アプリID").readOnly).toBe(false);
+  fireEvent.change(within(dialog).getByLabelText("アプリID"), { target: { value: "api-feat" } });
+  await click(within(dialog).getByText("Gitワークツリー（任意）"));
+  await click(button(dialog, "demo-repo @ feature/b"));
+  await click(button(dialog, "保存"));
+  expect(calls("save_app_settings")[0][1]).toMatchObject({
+    draft: {
+      originalId: null,
+      config: {
+        id: "api-feat",
+        workingDirectory: "C:\\work\\demo-feat",
+        git: {
+          repository: "demo-repo",
+          worktreePath: "C:\\work\\demo-feat",
+          branch: "feature/b",
+        },
+      },
+    },
+  });
+});
+
 test("トレイで失敗した停止の理由を表示し、画面から強制終了できる", async () => {
   data.trayErrors = { api: { code: "stop_timeout", message: "トレイから停止できませんでした" } };
   handlers.stop_app = () => {

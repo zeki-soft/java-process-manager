@@ -64,9 +64,15 @@ async fn overview(app: AppHandle) -> Result<DesktopOverview, CommandError> {
 }
 
 #[tauri::command]
-async fn start_app(id: String, tray: State<'_, tray::Shared>) -> Result<AppStatus, CommandError> {
+async fn start_app(
+    id: String,
+    allow_port_conflict: Option<bool>,
+    tray: State<'_, tray::Shared>,
+) -> Result<AppStatus, CommandError> {
     tray.clear_error(&id);
-    Ok(Client::for_current_user()?.start(&id).await?)
+    Ok(Client::for_current_user()?
+        .start(&id, allow_port_conflict.unwrap_or(false))
+        .await?)
 }
 
 #[tauri::command]
@@ -80,9 +86,15 @@ async fn stop_app(
 }
 
 #[tauri::command]
-async fn restart_app(id: String, tray: State<'_, tray::Shared>) -> Result<AppStatus, CommandError> {
+async fn restart_app(
+    id: String,
+    allow_port_conflict: Option<bool>,
+    tray: State<'_, tray::Shared>,
+) -> Result<AppStatus, CommandError> {
     tray.clear_error(&id);
-    Ok(Client::for_current_user()?.restart(&id).await?)
+    Ok(Client::for_current_user()?
+        .restart(&id, allow_port_conflict.unwrap_or(false))
+        .await?)
 }
 
 #[tauri::command]
@@ -150,6 +162,7 @@ fn main() {
             settings_commands::save_app_settings,
             settings_commands::delete_app_settings,
             settings_commands::pick_app_path,
+            settings_commands::inspect_git,
         ])
         .build(context)
         .expect("GUIを起動できませんでした")

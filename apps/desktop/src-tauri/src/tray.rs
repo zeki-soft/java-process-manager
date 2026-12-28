@@ -256,9 +256,9 @@ pub(crate) fn menu_event(app: &AppHandle, menu_id: &str) {
         let result = async {
             let client = Client::for_current_user()?;
             match operation {
-                Operation::Start => client.start(&id).await,
+                Operation::Start => client.start(&id, false).await,
                 Operation::Stop => client.stop(&id, false).await,
-                Operation::Restart => client.restart(&id).await,
+                Operation::Restart => client.restart(&id, false).await,
             }
         }
         .await;

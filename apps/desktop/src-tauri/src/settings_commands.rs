@@ -1,6 +1,7 @@
 use java_manager_core::{
     apps::settings::{DeleteResult, SaveResult, SaveSettings, SettingsView},
     client::Client,
+    git::GitInspection,
 };
 use serde::Deserialize;
 use tauri::AppHandle;
@@ -28,12 +29,18 @@ pub async fn delete_app_settings(
         .await?)
 }
 
+#[tauri::command]
+pub async fn inspect_git(path: String) -> Result<GitInspection, CommandError> {
+    Ok(Client::for_current_user()?.inspect_git(path).await?)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SettingPath {
     Jdk,
     Jar,
     WorkingDirectory,
+    WorktreePath,
 }
 
 #[tauri::command]
@@ -57,6 +64,9 @@ pub async fn pick_app_path(
                 .blocking_pick_file(),
             SettingPath::WorkingDirectory => dialog
                 .set_title("作業フォルダを選択")
+                .blocking_pick_folder(),
+            SettingPath::WorktreePath => dialog
+                .set_title("Gitワークツリーのフォルダを選択")
                 .blocking_pick_folder(),
         }
     })

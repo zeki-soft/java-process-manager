@@ -79,11 +79,11 @@ cd ../..
 
 ```powershell
 ./target/release/java-manager.exe ping          # 接続を確認する（動いていなければ起動する）
-./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":7,"version":"0.1.0"}
+./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":8,"version":"0.1.0"}
 ./target/release/java-manager.exe list          # 実行中のJavaプロセスを一覧にする
 ./target/release/java-manager.exe list --json
 ./target/release/java-manager.exe list --all --json # 停止中を含む登録済みアプリと外部起動のJava
-./target/release/java-manager.exe start my-app   # 登録したアプリを起動する
+./target/release/java-manager.exe start my-app   # 登録したアプリを起動する（重複ポートを無視する場合は --allow-port-conflict）
 ./target/release/java-manager.exe status my-app --json
 ./target/release/java-manager.exe restart my-app
 ./target/release/java-manager.exe stop my-app
@@ -99,7 +99,7 @@ cd ../..
 | 1 | 失敗 |
 | 2 | 引数の誤り（`invalid_arguments`） |
 
-自動化では終了コードと`error.code`で結果を判断します。主なコードは、登録IDが見つからない`app_not_found`、二重起動の`already_running`、正常終了の時間切れの`stop_timeout`、権限不足の`access_denied`、確認が必要な`confirmation_required`です。旧版との`protocol_mismatch`が出たら、`daemon stop`のあとで再接続してください。
+自動化では終了コードと`error.code`で結果を判断します。主なコードは、登録IDが見つからない`app_not_found`、二重起動の`already_running`、起動前のポート重複の`port_conflict`、正常終了の時間切れの`stop_timeout`、権限不足の`access_denied`、確認が必要な`confirmation_required`です。旧版との`protocol_mismatch`が出たら、`daemon stop`のあとで再接続してください。
 
 ### `list`の結果
 
@@ -154,9 +154,11 @@ cd ../..
 
 ## Javaアプリの登録と操作
 
-管理画面の「アプリを追加」で、アプリIDと起動設定を入力します。登録済みアプリの「設定」から編集や削除ができます。表示名が同じアプリも、異なるIDで登録できます。設定変更は次の起動から使われます。実行中の登録を削除した場合も、アプリは動き続け、画面から停止できます。
+管理画面の「アプリを追加」で、アプリIDと起動設定を入力します。登録済みアプリの「設定」から編集や削除、「別ワークツリー用に複製」ができます。表示名が同じアプリも、異なるIDで登録できます。設定変更は次の起動から使われます。実行中の登録を削除した場合も、アプリは動き続け、画面から停止できます。
 
-「引数・環境変数・ポート」で、使用を予定しているTCPポートを登録できます。保存前に他の登録や実際の待ち受けとの重複を表示します。異なる時間に使う予定なら、警告を確認したうえで保存できます。
+Gitリポジトリ内の作業フォルダを指定すると、リポジトリ名・ワークツリーパス・ブランチを自動で検出し、一覧やCLIに表示します。同じリポジトリの複数ワークツリーを別々のアプリID・ポートで登録して独立に起動・停止できます。Gitを使っていないフォルダのアプリもそのまま動作します。稼働中のアプリのワークツリーが削除された場合は「削除済みワークツリー」の残存プロセスとして警告を表示し、そのまま停止できます。
+
+「引数・環境変数・ポート」で、使用を予定しているTCPポートを登録できます。保存前および一覧で他の登録や実際の待ち受けとの重複を表示します。起動時（`start` / `restart`）に他プロセスが予定ポートを使用中の場合は `port_conflict` で起動を止め、管理画面の「警告を無視して起動」やCLIの `--allow-port-conflict` で続行できます。
 
 設定の保存先は `%APPDATA%\java-manager\apps.json` です。手編集には [JSON Schema](schemas/apps.schema.json) を使えます。編集中に他の変更が保存された場合は、画面から設定を読み直してください。
 
@@ -187,7 +189,8 @@ cd ../..
 | `jdk` | | JDKのフォルダ。省略すると`JAVA_HOME`、PATHの順に探す |
 | `jvmOptions`、`args`、`env` | | JVMオプション、アプリの引数、環境変数 |
 | `logRetentionDays` | | 保存済みログの保持期間。1〜365日で、既定は7日 |
-| `ports` | | 使用予定のTCPポート番号の配列。1〜65535で、保存時の重複確認に使う |
+| `ports` | | 使用予定のTCPポート番号の配列。1〜65535で、保存時・一覧・起動前の重複確認に使う |
+| `git` | | 関連付けるGit情報（`repository`・`worktreePath`・`branch`）。省略時は作業フォルダから自動検出する |
 | `secretEnv` | | 機密環境変数の暗号文。管理画面で設定する |
 
 環境変数の「機密値」を選ぶと、Windowsユーザー単位の暗号化（DPAPI）で値を保護し、`secretEnv` に暗号文を保存します。保存済みの機密値は編集画面の空欄を維持すれば引き継げます。既存の平文の環境変数は、同じ行で「機密値」を選び保存すると暗号化されます。通常の環境変数、アプリ引数、JVMオプションは平文で保存します。
