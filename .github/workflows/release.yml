@@ -1,0 +1,89 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build Signed Windows Installer & Publish Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Verify updater signing configuration
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          JPM_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+            throw "Missing secret TAURI_SIGNING_PRIVATE_KEY. See README.md for updater signing setup."
+          }
+          if (-not $env:JPM_UPDATER_PUBKEY) {
+            throw "Missing repository variable TAURI_UPDATER_PUBKEY. See README.md for updater signing setup."
+          }
+
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Build signed Windows NSIS installer and updater signature
+        working-directory: apps/desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          JPM_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+        run: npm run build:release-installer
+
+      - name: Generate latest.json and publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Get-ChildItem "target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $installer) { throw "NSIS installer not found" }
+          $sig = Get-ChildItem "target/release/bundle/nsis/*-setup.exe.sig" | Select-Object -First 1
+          if (-not $sig) { throw "Updater signature (.sig) not found" }
+
+          $manifest = "target/release/bundle/nsis/latest.json"
+          node scripts/generate-latest-json.mjs `
+            --version "$env:RELEASE_TAG" `
+            --installer "$($installer.FullName)" `
+            --signature "$($sig.FullName)" `
+            --repo "$env:GITHUB_REPO" `
+            --tag "$env:RELEASE_TAG" `
+            --out "$manifest"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $exists = gh release view "$env:RELEASE_TAG" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload "$env:RELEASE_TAG" "$($installer.FullName)" "$($sig.FullName)" "$manifest" --clobber
+          } else {
+            gh release create "$env:RELEASE_TAG" "$($installer.FullName)" "$($sig.FullName)" "$manifest" `
+              --title "Java Process Manager $env:RELEASE_TAG" `
+              --generate-notes
+          }

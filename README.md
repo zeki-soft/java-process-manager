@@ -70,6 +70,28 @@ npm run build:installer
 - **SmartScreen の警告**: コード署名のない実行ファイルやインストーラーを別PCで初めて実行すると、Windows Defender SmartScreen の警告（「Windows によって PC が保護されました」）が表示される場合があります。広く配布する場合は、EVコード署名証明書や Azure Trusted Signing 等で `java-manager-desktop.exe`、`java-managerd.exe`、`java-manager.exe` およびインストーラーへ署名してください（Tauriの `bundle.windows.signCommand` を利用できます）。
 - **バックグラウンドプロセスと誤検知**: このツールは常駐プロセス（`java-managerd.exe`）とログ収集用の補助実行ファイル（`%LOCALAPPDATA%\java-manager\log-workers\`）をバックグラウンドで起動します。社内配布等でウイルス対策ソフトが遮断する場合は、配布元のハッシュ検証・コード署名を行ったうえで運用ポリシーに従って許可を検討してください。
 
+### アプリ内自動アップデートと GitHub Releases 配信
+
+公式リリース版には Tauri アップデーター（`tauri-plugin-updater`）の署名検証用公開鍵が埋め込まれており、起動時の自動確認およびトップバーの「更新を確認」から GitHub Releases の `latest.json` を参照してアプリ内でアップデートできます。更新適用時は署名検証の完了後に常駐プロセス（`java-managerd.exe`）を安全停止するため、**起動中の Java アプリは動かし続けたまま**更新できます。
+
+自動リリース（[`.github/workflows/release.yml`](.github/workflows/release.yml)）を使うための初回セットアップ手順:
+
+1. ローカルで署名鍵ペアを生成します（秘密鍵はリポジトリにコミットしないでください）。
+   ```powershell
+   cd apps/desktop
+   npx tauri signer generate -w $HOME/.tauri/java-process-manager.key
+   ```
+2. GitHub リポジトリの **Settings → Secrets and variables → Actions** に以下を登録します。
+   - **Secrets**: `TAURI_SIGNING_PRIVATE_KEY`（生成した `.key` ファイルの内容）および必要に応じて `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+   - **Variables**: `TAURI_UPDATER_PUBKEY`（生成した `.key.pub` ファイルの内容）
+3. `Cargo.toml` / `apps/desktop/package.json` のバージョンを更新し、タグを push すると署名付き NSIS インストーラー・`.sig`・`latest.json` が GitHub Releases へ自動公開されます。
+   ```powershell
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+
+※ 公開鍵を埋め込まずにローカルビルドした場合は、安全のためアプリ内アップデートは無効として案内表示されます。
+
 ## 画面の使い方
 
 - **登録したアプリ**: 停止中のものも含めて表示し、起動・停止・再起動ができます。上のボタンで、状態ごとに絞り込めます。登録のしかたは「[Javaアプリの登録と操作](#javaアプリの登録と操作)」を見てください。

@@ -183,6 +183,28 @@ h1 {
   color: var(--text);
 }
 
+.notice.update-banner,
+.notice.info-banner {
+  background: var(--selected);
+  color: var(--text);
+}
+
+.notice.update-banner .btn-primary {
+  color: var(--accent-text);
+}
+
+.update-banner-text {
+  display: grid;
+  gap: 0.15rem;
+}
+
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+
 .workspace {
   display: flex;
   flex-direction: column;
