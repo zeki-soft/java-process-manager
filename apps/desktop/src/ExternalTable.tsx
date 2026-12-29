@@ -41,7 +41,14 @@ export function ExternalTable({ processes, disabled, refresh }: Props) {
           {failure.message}
         </pre>
       )}
-      <table>
+      <table className="external-table">
+        <colgroup>
+          <col className="col-app" />
+          <col className="col-pid" />
+          <col className="col-port" />
+          <col className="col-time" />
+          <col className="col-ext-actions" />
+        </colgroup>
         <thead>
           <tr>
             <th>名前</th>
@@ -56,7 +63,7 @@ export function ExternalTable({ processes, disabled, refresh }: Props) {
             <tr key={process.pid}>
               <td title={process.command ?? undefined}>
                 <div className="app-title">
-                  <span>{process.displayName ?? process.name}</span>
+                  <span className="app-name">{process.displayName ?? process.name}</span>
                   {process.displayName && (
                     <span className="process-origin">({process.name})</span>
                   )}
@@ -69,11 +76,13 @@ export function ExternalTable({ processes, disabled, refresh }: Props) {
                     <span className="git-badge missing">削除済みフォルダ</span>
                   )}
                 </div>
-                <small>{process.workingDirectory ?? `作業フォルダ ${UNKNOWN}`}</small>
+                <small className="path-line" title={process.workingDirectory ?? undefined}>
+                  {process.workingDirectory ?? `作業フォルダ ${UNKNOWN}`}
+                </small>
               </td>
-              <td className="number">{process.pid}</td>
-              <td className="number">{formatPorts(process.ports)}</td>
-              <td className="number">{formatTime(process.startedAt)}</td>
+              <td className="number mono">{process.pid}</td>
+              <td className="number mono">{formatPorts(process.ports)}</td>
+              <td className="number mono">{formatTime(process.startedAt)}</td>
               <td className="actions">
                 <button
                   type="button"
@@ -117,20 +126,24 @@ function ConfirmDialog({ process, disabled, onCancel, onConfirm }: DialogProps) 
     ? `${process.displayName} / ${process.name}`
     : process.name;
   return (
-    <dialog ref={dialog} aria-labelledby="confirm-title" onClose={onCancel}>
-      <h2 id="confirm-title">
-        {label}（PID {process.pid}）を強制終了しますか？
-      </h2>
-      <p>終了処理は動きません。保存していないデータは失われます。</p>
-      <dl>
-        <dt>作業フォルダ</dt>
-        <dd>{process.workingDirectory ?? UNKNOWN}</dd>
-        <dt>起動時刻</dt>
-        <dd>{formatTime(process.startedAt)}</dd>
-        <dt>コマンド</dt>
-        <dd className="command">{process.command ?? UNKNOWN}</dd>
-      </dl>
-      <div className="actions">
+    <dialog className="confirm-dialog" ref={dialog} aria-labelledby="confirm-title" onClose={onCancel}>
+      <header className="dialog-header">
+        <h2 id="confirm-title">
+          {label}（PID {process.pid}）を強制終了しますか？
+        </h2>
+      </header>
+      <div className="dialog-body">
+        <p>終了処理は動きません。保存していないデータは失われます。</p>
+        <dl>
+          <dt>作業フォルダ</dt>
+          <dd className="mono">{process.workingDirectory ?? UNKNOWN}</dd>
+          <dt>起動時刻</dt>
+          <dd className="mono">{formatTime(process.startedAt)}</dd>
+          <dt>コマンド</dt>
+          <dd className="command">{process.command ?? UNKNOWN}</dd>
+        </dl>
+      </div>
+      <div className="dialog-footer">
         <button type="button" autoFocus onClick={onCancel}>
           キャンセル
         </button>

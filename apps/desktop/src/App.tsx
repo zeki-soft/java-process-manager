@@ -3,6 +3,7 @@ import { AppTable } from "./AppTable";
 import { type AppOverview, fetchAutostart, setAutostart, toBackendError } from "./backend";
 import { ExternalTable } from "./ExternalTable";
 import { LogDialog } from "./LogDialog";
+import { LogPreviewPane } from "./LogPreviewPane";
 import { SettingsDialog } from "./SettingsDialog";
 import { useOverview } from "./useOverview";
 
@@ -16,10 +17,14 @@ export default function App() {
   const { overview, updatedAt, connection, refresh, connect } = useOverview();
   const [logApp, setLogApp] = useState<AppOverview | null>(null);
   const [settings, setSettings] = useState<{ app: AppOverview | null } | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewHeight, setPreviewHeight] = useState(230);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [autostart, setAutostartState] = useState<boolean | null>(null);
   const [autostartBusy, setAutostartBusy] = useState(false);
   const [autostartError, setAutostartError] = useState<string | null>(null);
   const disabled = connection.state !== "connected";
+  const apps = overview?.apps ?? [];
 
   useEffect(() => {
     let active = true;
@@ -32,6 +37,18 @@ export default function App() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (apps.length === 0) {
+      if (selectedId !== null) setSelectedId(null);
+      return;
+    }
+    if (selectedId && apps.some((item) => item.id === selectedId)) return;
+    if (previewOpen) {
+      const preferred = apps.find((item) => item.state === "running") ?? apps[0];
+      setSelectedId(preferred.id);
+    }
+  }, [apps, selectedId, previewOpen]);
 
   const toggleAutostart = async (next: boolean) => {
     setAutostartBusy(true);
@@ -46,11 +63,46 @@ export default function App() {
     }
   };
 
+  const togglePreview = () => {
+    setPreviewOpen((open) => {
+      const next = !open;
+      if (next && !selectedId && apps.length > 0) {
+        const preferred = apps.find((item) => item.state === "running") ?? apps[0];
+        setSelectedId(preferred.id);
+      }
+      return next;
+    });
+  };
+
+  const runningCount = apps.filter((item) => item.state === "running").length;
+  const failedCount = apps.filter((item) => item.state === "failed").length;
+  const stoppedCount = apps.length - runningCount - failedCount;
+
   return (
-    <main>
-      <header>
-        <h1>Java Process Manager</h1>
-        <div className="header-controls">
+    <div className="workbench">
+      <header className="topbar">
+        <div className="topbar-left">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true">J</span>
+            <h1>Java Process Manager</h1>
+          </div>
+          {overview && (
+            <div className="summary-strip" aria-label="稼働サマリ">
+              <span className="summary-item running">実行中 {runningCount}</span>
+              <span className="summary-item">停止 {stoppedCount}</span>
+              {failedCount > 0 && <span className="summary-item failed">異常 {failedCount}</span>}
+            </div>
+          )}
+        </div>
+        <div className="topbar-right">
+          <button
+            type="button"
+            className={`btn-toggle${previewOpen ? " active" : ""}`}
+            aria-pressed={previewOpen}
+            onClick={togglePreview}
+          >
+            ログプレビュー
+          </button>
           {autostart !== null && (
             <label className="autostart-toggle">
               <input
@@ -62,71 +114,111 @@ export default function App() {
               ログオン時に自動起動
             </label>
           )}
-          <span role="status" className={`state ${connection.state}`}>
+          <span role="status" className={`state connection-badge ${connection.state}`}>
             {LABELS[connection.state]}
           </span>
         </div>
       </header>
-      {autostartError && (
-        <div className="notice" role="alert">
-          <p>{autostartError}</p>
-        </div>
-      )}
 
-      {connection.state === "disconnected" && (
-        <div className="notice">
-          <p>
-            {overview && updatedAt && `最新ではありません（${updatedAt.toLocaleTimeString("ja-JP")} 時点）。`}
-            {connection.error.message}
-          </p>
-          <button type="button" onClick={() => void connect()}>
-            再接続
-          </button>
-        </div>
-      )}
-      {overview?.configError && (
-        <div className="notice">
-          <p>{overview.configError}</p>
-        </div>
-      )}
-
-      {overview && (
-        <>
-          <section aria-labelledby="apps-title">
-            <div className="section-heading">
-              <h2 id="apps-title">登録したアプリ</h2>
-              <button type="button" disabled={disabled} onClick={() => setSettings({ app: null })}>
-                アプリを追加
+      {(connection.state === "disconnected" || overview?.configError || autostartError) && (
+        <div className="banners">
+          {connection.state === "disconnected" && (
+            <div className="notice">
+              <p>
+                {overview && updatedAt && `最新ではありません（${updatedAt.toLocaleTimeString("ja-JP")} 時点）。`}
+                {connection.error.message}
+              </p>
+              <button type="button" onClick={() => void connect()}>
+                再接続
               </button>
             </div>
-            <AppTable
-              apps={overview.apps}
-              appsFile={overview.appsFile}
-              trayErrors={overview.trayErrors}
-              disabled={disabled}
-              refresh={refresh}
-              showLogs={setLogApp}
-              showSettings={(app) => setSettings({ app })}
-            />
-          </section>
-          <section aria-labelledby="external-title">
-            <h2 id="external-title">
-              そのほかのJava <small>{overview.external.length}</small>
-            </h2>
-            <ExternalTable processes={overview.external} disabled={disabled} refresh={refresh} />
-            {overview.unreadableCount > 0 && (
-              <p className="footnote">
-                権限不足などで、Javaかどうか確認できないプロセスが{overview.unreadableCount}個あります。
-              </p>
-            )}
-          </section>
-        </>
+          )}
+          {overview?.configError && (
+            <div className="notice">
+              <p>{overview.configError}</p>
+            </div>
+          )}
+          {autostartError && (
+            <div className="notice" role="alert">
+              <p>{autostartError}</p>
+            </div>
+          )}
+        </div>
       )}
+
+      <div className="workspace">
+        <main className="main-pane">
+          {overview && (
+            <>
+              <section className="panel" aria-labelledby="apps-title">
+                <div className="section-heading">
+                  <h2 id="apps-title">登録したアプリ</h2>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={disabled}
+                    onClick={() => setSettings({ app: null })}
+                  >
+                    アプリを追加
+                  </button>
+                </div>
+                <AppTable
+                  apps={overview.apps}
+                  appsFile={overview.appsFile}
+                  trayErrors={overview.trayErrors}
+                  selectedId={selectedId}
+                  disabled={disabled}
+                  refresh={refresh}
+                  onSelect={(id) => setSelectedId(id)}
+                  showLogs={setLogApp}
+                  showSettings={(app) => setSettings({ app })}
+                />
+              </section>
+
+              <section className="panel" aria-labelledby="external-title">
+                <div className="section-heading">
+                  <h2 id="external-title">
+                    そのほかのJava <span className="count-tag">{overview.external.length}</span>
+                  </h2>
+                </div>
+                <ExternalTable processes={overview.external} disabled={disabled} refresh={refresh} />
+                {overview.unreadableCount > 0 && (
+                  <p className="footnote">
+                    権限不足などで、Javaかどうか確認できないプロセスが{overview.unreadableCount}個あります。
+                  </p>
+                )}
+              </section>
+            </>
+          )}
+        </main>
+
+        {previewOpen && (
+          <LogPreviewPane
+            apps={apps}
+            selectedId={selectedId}
+            height={previewHeight}
+            onSelect={setSelectedId}
+            onOpenFull={setLogApp}
+            onResize={setPreviewHeight}
+            onClose={() => setPreviewOpen(false)}
+          />
+        )}
+      </div>
+
+      {overview && (
+        <footer className="statusbar">
+          <span className="status-path" title={overview.appsFile}>設定: {overview.appsFile}</span>
+          <span className="status-meta">
+            {updatedAt ? `最終更新 ${updatedAt.toLocaleTimeString("ja-JP")}` : ""}
+          </span>
+        </footer>
+      )}
+
       {logApp && <LogDialog app={logApp} onClose={() => setLogApp(null)} />}
       {settings && <SettingsDialog app={settings.app} onClose={() => setSettings(null)} onSaved={() => {
         setSettings(null);
         void refresh();
       }} />}
-    </main>
+    </div>
   );
 }

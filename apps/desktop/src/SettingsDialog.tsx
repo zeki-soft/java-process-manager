@@ -203,25 +203,26 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
 
   return (
     <dialog className="settings-dialog" ref={dialog} aria-labelledby="settings-title" onClose={onClose} onCancel={(event) => { if (busy) event.preventDefault(); }}>
-      <header>
+      <header className="dialog-header">
         <h2 id="settings-title">
           {duplicating ? "別ワークツリー用に複製" : app ? `${app.name}の設定` : "アプリを追加"}
         </h2>
         <button type="button" disabled={busy} onClick={onClose}>閉じる</button>
       </header>
-      {error && <p role="alert" className="warning">{error.message}</p>}
-      {error?.code === "settings_changed" && (
-        <button type="button" onClick={() => {
-          setView(null);
-          setForm(null);
-          touch();
-          setReload((value) => value + 1);
-        }}>設定を読み直す</button>
-      )}
-      {view?.configError && <p role="alert" className="warning">{view.configError}</p>}
-      {!view && !error && <p role="status">設定を読み込み中…</p>}
-      <form onSubmit={(event) => void submit(event)}>
-        {form && !deleting && (
+      <form className="settings-form" onSubmit={(event) => void submit(event)}>
+        <div className="dialog-body">
+          {error && <p role="alert" className="warning">{error.message}</p>}
+          {error?.code === "settings_changed" && (
+            <button type="button" onClick={() => {
+              setView(null);
+              setForm(null);
+              touch();
+              setReload((value) => value + 1);
+            }}>設定を読み直す</button>
+          )}
+          {view?.configError && <p role="alert" className="warning">{view.configError}</p>}
+          {!view && !error && <p role="status">設定を読み込み中…</p>}
+          {form && !deleting && (
           <fieldset disabled={busy} className="settings-fields">
             <div className="settings-grid">
               <label>表示名<input value={form.name ?? ""} onChange={(e) => change({ name: e.target.value })} /></label>
@@ -326,15 +327,16 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
             <button type="button" disabled={busy} className="danger" onClick={() => void remove()}>登録を削除する</button>
           </div>
         </div>}
+        </div>
         {!deleting && view && (
-          <div className="settings-footer">
+          <div className="dialog-footer">
             {app && !duplicating && (
               <>
                 <button type="button" disabled={busy} onClick={startDuplicate}>別ワークツリー用に複製</button>
                 <button type="button" disabled={busy} className="danger" onClick={() => setDeleting(true)}>登録を削除…</button>
               </>
             )}
-            {form && <button type="submit" disabled={busy || error?.code === "settings_changed"}>
+            {form && <button type="submit" className="btn-primary" disabled={busy || error?.code === "settings_changed"}>
               {busy ? "処理中…" : warnings.length > 0 ? "警告を確認して保存" : "保存"}
             </button>}
           </div>
