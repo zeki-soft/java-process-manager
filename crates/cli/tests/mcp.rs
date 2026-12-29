@@ -223,7 +223,7 @@ fn mcp_end_to_end_lifecycle_matches_cli_and_enforces_stop_confirmation() {
     assert_eq!(ping["result"], json!({}));
 
     let tools = mcp.request(3, "tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 7);
 
     // 2. 一覧取得と起動（CLIと状態一致を確認）
     let listed = mcp.call_tool(4, "list_java_processes", json!({}));
@@ -354,6 +354,188 @@ fn mcp_enforces_read_only_and_allow_list_access_control() {
     assert_eq!(
         blocked["structuredContent"]["error"]["code"],
         "read_only_mode"
+    );
+
+    let blocked_name = mcp.call_tool(
+        4,
+        "set_java_process_name",
+        json!({ "pid": std::process::id(), "name": "blocked" }),
+    );
+    assert_eq!(blocked_name["isError"], true);
+    assert_eq!(
+        blocked_name["structuredContent"]["error"]["code"],
+        "read_only_mode"
+    );
+
+    mcp.close();
+}
+
+#[test]
+fn mcp_sets_updates_clears_and_prunes_custom_process_names() {
+    let sandbox = Sandbox::new("process-name");
+    let work = sandbox.home.join("work");
+    let external = Command::new(jdk().join("bin/java"))
+        .args(["-cp", ".", "McpApp"])
+        .current_dir(&work)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    struct KillOnDrop(Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let ext_pid = external.id();
+    // 外部JavaのJVMが読み込まれてlistに現れるまで待つ。
+    let mut guard = KillOnDrop(external);
+    let mut found = false;
+    for _ in 0..50 {
+        let list = sandbox.cli_json(&["list"]);
+        if list["processes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["pid"] == ext_pid)
+        {
+            found = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(found, "外部Javaプロセスが一覧に現れませんでした");
+
+    let mut mcp = sandbox.spawn_mcp(&[], None);
+
+    // 1. 外部Javaへ任意の名前を設定し、MCP・CLIの両方で一致して表示されることを確認する。
+    let set = mcp.call_tool(
+        1,
+        "set_java_process_name",
+        json!({ "pid": ext_pid, "name": "受注API (Spring Boot)" }),
+    );
+    assert_eq!(set["isError"], false, "unexpected error: {set}");
+    assert_eq!(
+        set["structuredContent"]["data"]["displayName"],
+        "受注API (Spring Boot)"
+    );
+    assert_eq!(set["structuredContent"]["data"]["managed"], false);
+
+    let mcp_all = mcp.call_tool(2, "list_java_processes", json!({ "includeStopped": true }));
+    let mcp_ext = mcp_all["structuredContent"]["data"]["external"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["pid"] == ext_pid)
+        .unwrap();
+    assert_eq!(mcp_ext["displayName"], "受注API (Spring Boot)");
+
+    let cli_list = sandbox.cli_json(&["list"]);
+    let cli_proc = cli_list["processes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["pid"] == ext_pid)
+        .unwrap();
+    assert_eq!(cli_proc["displayName"], "受注API (Spring Boot)");
+
+    // 2. 常駐プロセスを再起動しても、動き続けているプロセスの名前が引き継がれる。
+    sandbox.cli_json(&["daemon", "stop"]);
+    let cli_all_after = sandbox.cli_json(&["list", "--all"]);
+    let cli_ext_after = cli_all_after["external"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["pid"] == ext_pid)
+        .unwrap();
+    assert_eq!(cli_ext_after["displayName"], "受注API (Spring Boot)");
+
+    // 3. 変更・不正入力拒否・解除を確認する。
+    let updated = mcp.call_tool(
+        3,
+        "set_java_process_name",
+        json!({ "pid": ext_pid, "name": "受注API v2" }),
+    );
+    assert_eq!(updated["isError"], false);
+    assert_eq!(
+        updated["structuredContent"]["data"]["displayName"],
+        "受注API v2"
+    );
+
+    let invalid = mcp.call_tool(
+        4,
+        "set_java_process_name",
+        json!({ "pid": ext_pid, "name": "bad\nname" }),
+    );
+    assert_eq!(invalid["isError"], true);
+    assert_eq!(
+        invalid["structuredContent"]["error"]["code"],
+        "invalid_arguments"
+    );
+
+    let cleared = mcp.call_tool(
+        5,
+        "set_java_process_name",
+        json!({ "pid": ext_pid, "name": null }),
+    );
+    assert_eq!(cleared["isError"], false);
+    assert_eq!(
+        cleared["structuredContent"]["data"]["displayName"],
+        Value::Null
+    );
+    let cli_cleared = sandbox.cli_json(&["list"]);
+    let proc_cleared = cli_cleared["processes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["pid"] == ext_pid)
+        .unwrap();
+    assert!(proc_cleared.get("displayName").is_none());
+
+    // 4. 許可リスト指定時は外部PIDへの名付けを拒否する。
+    let mut restricted = sandbox.spawn_mcp(&[], Some("app"));
+    let denied = restricted.call_tool(
+        1,
+        "set_java_process_name",
+        json!({ "pid": ext_pid, "name": "denied" }),
+    );
+    assert_eq!(denied["isError"], true);
+    assert_eq!(
+        denied["structuredContent"]["error"]["code"],
+        "app_not_allowed"
+    );
+    restricted.close();
+
+    // 5. 名前を再設定してから外部Javaを終了すると、ラベルが自動で整理される。
+    let re_set = mcp.call_tool(
+        6,
+        "set_java_process_name",
+        json!({ "pid": ext_pid, "name": "終了確認用" }),
+    );
+    assert_eq!(re_set["isError"], false);
+
+    let _ = guard.0.kill();
+    let _ = guard.0.wait();
+    let _ = sandbox.cli_json(&["list"]);
+    let labels_json: Value =
+        serde_json::from_str(&fs::read_to_string(sandbox.home.join("process-names.json")).unwrap())
+            .unwrap();
+    assert!(
+        labels_json.as_object().unwrap().is_empty(),
+        "終了したプロセスのラベルが整理されていません: {labels_json}"
+    );
+
+    // Java以外（このテストプロセス自身）への名付けは拒否する。
+    let non_java = mcp.call_tool(
+        7,
+        "set_java_process_name",
+        json!({ "pid": std::process::id(), "name": "not-java" }),
+    );
+    assert_eq!(non_java["isError"], true);
+    assert_eq!(
+        non_java["structuredContent"]["error"]["code"],
+        "process_not_found"
     );
 
     mcp.close();

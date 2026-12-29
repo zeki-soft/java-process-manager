@@ -354,6 +354,22 @@ test("Windowsログオン時の自動起動を切り替えられる", async () =
   expect(checkbox.checked).toBe(true);
 });
 
+test("MCP等で設定された任意のプロセス表示名を一覧と確認ダイアログに表示する", async () => {
+  data = {
+    ...data,
+    apps: [app("api", { ...running, displayName: "受注API (検証中)" })],
+    external: [{ ...idea, name: "java.exe", displayName: "請求Spring Boot" }],
+  };
+  await open();
+  expect(screen.getByText("受注API (検証中)")).toBeTruthy();
+  expect(screen.getByText("請求Spring Boot")).toBeTruthy();
+  expect(screen.getByText("(java.exe)")).toBeTruthy();
+  await click(button(row("請求Spring Boot"), "強制終了…"));
+  expect(
+    screen.getByRole("dialog", { name: "請求Spring Boot / java.exe（PID 9032）を強制終了しますか？" }),
+  ).toBeTruthy();
+});
+
 test("トレイで失敗した停止の理由を表示し、画面から強制終了できる", async () => {
   data.trayErrors = { api: { code: "stop_timeout", message: "トレイから停止できませんでした" } };
   handlers.stop_app = () => {

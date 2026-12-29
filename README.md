@@ -101,7 +101,7 @@ npm run build:installer
 
 ```powershell
 ./target/release/java-manager.exe ping          # 接続を確認する（動いていなければ起動する）
-./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":8,"version":"0.1.0"}
+./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":9,"version":"0.1.0"}
 ./target/release/java-manager.exe list          # 実行中のJavaプロセスを一覧にする
 ./target/release/java-manager.exe list --json
 ./target/release/java-manager.exe list --all --json # 停止中を含む登録済みアプリと外部起動のJava
@@ -199,6 +199,17 @@ npm run build:installer
 | `stop_java_application` | `appId`, `confirm`（必須 `true`）, `force` | 指定アプリの停止（通常は正常終了、`force: true` で強制終了） |
 | `restart_java_application` | `appId`, `allowPortConflict` | 指定アプリの再起動 |
 | `get_java_application_logs` | `appId`, `tail`（1〜1000、既定 100） | 最新起動の `stdout` / `stderr` 末尾（`untrustedOutput: true` 付き） |
+| `set_java_process_name` | `pid`, `name`（1〜120文字、`null`/空文字で解除） | 実行中の Java プロセス（外部起動を含む）に任意の表示名を設定・変更・解除 |
+
+`set_java_process_name` で設定した名前は常駐プロセス側でプロセスの起動時刻と紐付けて管理され、GUI・CLI（`list` / `list --all`）・MCP（`list_java_processes`）のすべてに `displayName` として反映されます。プロセス終了や PID 再利用時は自動で整理されます。`--read-only` モードでは拒否され、`--allow-app` 指定時は許可対象アプリ以外の PID への設定を拒否します。
+
+```json
+// 例: Spring Boot 等で外部起動した PID 5616 に任意の名前を付ける
+{ "pid": 5616, "name": "受注API (Spring Boot)" }
+
+// 名前を解除する場合
+{ "pid": 5616, "name": null }
+```
 
 すべてのツールは `structuredContent` と `content[0].text` に同じ構造化 JSON を返します。成功時は `{"ok": true, "data": ...}`、失敗時は `isError: true` で `{"ok": false, "error": {"code": "...", "message": "..."}}` を返します（主なコード: `confirmation_required`、`read_only_mode`、`app_not_allowed`、`port_conflict`、`app_not_found`、`invalid_arguments`）。
 

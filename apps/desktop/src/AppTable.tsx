@@ -185,7 +185,10 @@ function AppRow({ app, pending, failure, disabled, showLogs, showSettings, run }
       <tr>
         <td>
           <div className="app-title">
-            <span>{app.name}</span>
+            <span>{app.displayName ?? app.name}</span>
+            {app.displayName && app.displayName !== app.name && (
+              <span className="process-origin">({app.name})</span>
+            )}
             {app.git && (
               <span
                 className={`git-badge${app.git.missing || app.orphanedWorktree ? " missing" : ""}`}

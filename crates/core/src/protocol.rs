@@ -4,7 +4,7 @@ use crate::apps::settings::SaveSettings;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -59,6 +59,11 @@ pub enum Method {
     StopExternal {
         pid: u32,
         started_at: DateTime<Utc>,
+    },
+    /// 実行中のJavaプロセスに任意の名前を設定・変更・解除する。
+    SetProcessName {
+        pid: u32,
+        name: Option<String>,
     },
     /// 更新前の常駐プロセスも止められるよう、バージョンが違っても受け付ける。
     Shutdown,
