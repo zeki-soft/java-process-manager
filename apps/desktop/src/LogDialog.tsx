@@ -73,76 +73,82 @@ export function LogDialog({ app, onClose }: { app: AppOverview; onClose: () => v
 
   return (
     <dialog className="log-dialog" ref={dialog} aria-labelledby="log-title" onClose={onClose}>
-      <header>
+      <header className="dialog-header">
         <h2 id="log-title">{app.name}のコンソールログ</h2>
         <button type="button" onClick={onClose}>閉じる</button>
       </header>
-      <p className="footnote">ログには秘密情報が含まれることがあります。保存先や共有相手を確認してください。</p>
-      <div className="log-controls">
-        <label>
-          起動履歴
-          <select value={run} onChange={(event) => {
-            setRun(event.target.value);
-            setPart(null);
-            setEnd(null);
-            resetPage();
-          }}>
-            <option value="">最新の起動を追尾</option>
-            {runs?.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.startedAt ? runTime.format(new Date(item.startedAt)) : "更新前のログ"}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="filters" role="group" aria-label="出力の種類">
-          {(["stdout", "stderr"] as const).map((value) => (
-            <button key={value} type="button" aria-pressed={stream === value} onClick={() => {
-              if (stream === value) return;
-              setStream(value);
+      <div className="dialog-body">
+        <p className="footnote">ログには秘密情報が含まれることがあります。保存先や共有相手を確認してください。</p>
+        <div className="log-controls">
+          <label>
+            起動履歴
+            <select value={run} onChange={(event) => {
+              setRun(event.target.value);
               setPart(null);
               setEnd(null);
               resetPage();
             }}>
-              {value === "stdout" ? "標準出力 (stdout)" : "標準エラー (stderr)"}
-            </button>
-          ))}
-        </div>
-        <label>
-          ファイル
-          <select value={part ?? ""} onChange={(event) => {
-            const value = event.target.value;
-            setPart(value === "" ? null : Number(value));
-            if (!run && runs?.[0] && value !== "") setRun(runs[0].id);
-            setEnd(null);
-            resetPage();
-          }}>
-            <option value="">最新ファイル</option>
-            {part !== null && !page?.segments.some((segment) => segment.part === part) && (
-              <option value={part}>分割 {part + 1}</option>
-            )}
-            {page?.segments.filter((segment) => segment.part !== null).slice().reverse().map((segment) => (
-              <option key={segment.part} value={segment.part!}>分割 {segment.part! + 1}</option>
+              <option value="">最新の起動を追尾</option>
+              {runs?.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.startedAt ? runTime.format(new Date(item.startedAt)) : "更新前のログ"}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="segmented" role="group" aria-label="出力の種類">
+            {(["stdout", "stderr"] as const).map((value) => (
+              <button key={value} type="button" aria-pressed={stream === value} onClick={() => {
+                if (stream === value) return;
+                setStream(value);
+                setPart(null);
+                setEnd(null);
+                resetPage();
+              }}>
+                {value === "stdout" ? "標準出力 (stdout)" : "標準エラー (stderr)"}
+              </button>
             ))}
-          </select>
-        </label>
+          </div>
+          <label>
+            ファイル
+            <select value={part ?? ""} onChange={(event) => {
+              const value = event.target.value;
+              setPart(value === "" ? null : Number(value));
+              if (!run && runs?.[0] && value !== "") setRun(runs[0].id);
+              setEnd(null);
+              resetPage();
+            }}>
+              <option value="">最新ファイル</option>
+              {part !== null && !page?.segments.some((segment) => segment.part === part) && (
+                <option value={part}>分割 {part + 1}</option>
+              )}
+              {page?.segments.filter((segment) => segment.part !== null).slice().reverse().map((segment) => (
+                <option key={segment.part} value={segment.part!}>分割 {segment.part! + 1}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {error && <p className="warning" role="alert">{error}</p>}
+        {page?.warning && <p className="warning" role="status">{page.warning}</p>}
+        {page?.text ? (
+          <pre className="console-output" ref={viewport} tabIndex={0}>{page.text}</pre>
+        ) : !error && (
+          <p className="console-output empty">{!runs || (runs.length > 0 && !page) ? "読み込み中…" : "この出力のログはありません。"}</p>
+        )}
       </div>
-      {error && <p className="warning" role="alert">{error}</p>}
-      {page?.warning && <p className="warning" role="status">{page.warning}</p>}
-      {page?.text ? (
-        <pre className="console-output" ref={viewport} tabIndex={0}>{page.text}</pre>
-      ) : !error && (
-        <p className="console-output empty">{!runs || (runs.length > 0 && !page) ? "読み込み中…" : "この出力のログはありません。"}</p>
-      )}
-      <div className="log-controls">
-        <button type="button" disabled={!page?.start || !!error} onClick={() => {
-          if (!run && runs?.[0]) setRun(runs[0].id);
-          setEnd(page?.start ?? null);
-          resetPage();
-        }}>このファイルの前のページ</button>
-        <button type="button" disabled={end === null} onClick={() => { setEnd(null); resetPage(); }}>ファイルの末尾へ</button>
-        <button type="button" disabled={!page?.text || saving || !!error} onClick={() => void save()}>表示を保存…</button>
-        {saveState && <span role="status">{saveState}</span>}
+      <div className="dialog-footer log-footer">
+        <div className="log-pager">
+          <button type="button" disabled={!page?.start || !!error} onClick={() => {
+            if (!run && runs?.[0]) setRun(runs[0].id);
+            setEnd(page?.start ?? null);
+            resetPage();
+          }}>このファイルの前のページ</button>
+          <button type="button" disabled={end === null} onClick={() => { setEnd(null); resetPage(); }}>ファイルの末尾へ</button>
+        </div>
+        <div className="log-pager">
+          {saveState && <span role="status">{saveState}</span>}
+          <button type="button" className="btn-primary" disabled={!page?.text || saving || !!error} onClick={() => void save()}>表示を保存…</button>
+        </div>
       </div>
     </dialog>
   );

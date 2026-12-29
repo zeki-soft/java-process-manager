@@ -16,8 +16,10 @@ type Props = {
   apps: AppOverview[];
   appsFile: string;
   trayErrors?: Record<string, BackendError>;
+  selectedId?: string | null;
   disabled: boolean;
   refresh: () => Promise<void>;
+  onSelect?: (id: string) => void;
   showLogs: (app: AppOverview) => void;
   showSettings: (app: AppOverview) => void;
 };
@@ -27,7 +29,17 @@ type FailureState = {
   action: "start" | "restart" | "stop";
 };
 
-export function AppTable({ apps, appsFile, trayErrors, disabled, refresh, showLogs, showSettings }: Props) {
+export function AppTable({
+  apps,
+  appsFile,
+  trayErrors,
+  selectedId,
+  disabled,
+  refresh,
+  onSelect,
+  showLogs,
+  showSettings,
+}: Props) {
   const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>("all");
   const [pending, setPending] = useState<Record<string, string | undefined>>({});
   const [failures, setFailures] = useState<Record<string, FailureState | undefined>>({});
@@ -62,7 +74,7 @@ export function AppTable({ apps, appsFile, trayErrors, disabled, refresh, showLo
   const shown = apps.filter((app) => filter === "all" || app.state === filter);
   return (
     <>
-      <div className="filters">
+      <div className="filters segmented" role="group" aria-label="状態で絞り込み">
         {FILTERS.map(([value, label]) => (
           <button
             key={value}
@@ -75,7 +87,15 @@ export function AppTable({ apps, appsFile, trayErrors, disabled, refresh, showLo
         ))}
       </div>
       <div className="box">
-        <table>
+        <table className="app-table">
+          <colgroup>
+            <col className="col-app" />
+            <col className="col-state" />
+            <col className="col-pid" />
+            <col className="col-port" />
+            <col className="col-time" />
+            <col className="col-actions" />
+          </colgroup>
           <thead>
             <tr>
               <th>アプリ</th>
@@ -98,9 +118,11 @@ export function AppTable({ apps, appsFile, trayErrors, disabled, refresh, showLo
               <AppRow
                 key={app.id}
                 app={app}
+                selected={selectedId === app.id}
                 pending={pending[app.id]}
                 failure={failure}
                 disabled={disabled}
+                onSelect={() => onSelect?.(app.id)}
                 showLogs={() => showLogs(app)}
                 showSettings={() => showSettings(app)}
                 run={(label, action, operation) => void run(app.id, label, action, operation)}
@@ -116,15 +138,17 @@ export function AppTable({ apps, appsFile, trayErrors, disabled, refresh, showLo
 
 type RowProps = {
   app: AppOverview;
+  selected: boolean;
   pending: string | undefined;
   failure: FailureState | undefined;
   disabled: boolean;
+  onSelect: () => void;
   showLogs: () => void;
   showSettings: () => void;
   run: (label: string, action: "start" | "restart" | "stop", operation: () => Promise<unknown>) => void;
 };
 
-function AppRow({ app, pending, failure, disabled, showLogs, showSettings, run }: RowProps) {
+function AppRow({ app, selected, pending, failure, disabled, onSelect, showLogs, showSettings, run }: RowProps) {
   const running = app.state === "running";
   const locked = disabled || pending !== undefined;
   const error = failure?.error;
@@ -181,11 +205,11 @@ function AppRow({ app, pending, failure, disabled, showLogs, showSettings, run }
   }
 
   return (
-    <tbody>
-      <tr>
+    <tbody className={selected ? "selected-group" : undefined}>
+      <tr className={selected ? "selectable selected" : "selectable"} onClick={onSelect}>
         <td>
           <div className="app-title">
-            <span>{app.displayName ?? app.name}</span>
+            <span className="app-name">{app.displayName ?? app.name}</span>
             {app.displayName && app.displayName !== app.name && (
               <span className="process-origin">({app.name})</span>
             )}
@@ -199,20 +223,22 @@ function AppRow({ app, pending, failure, disabled, showLogs, showSettings, run }
             )}
             {app.orphanedWorktree && <span className="git-badge missing">削除済みワークツリー</span>}
           </div>
-          <small>{app.workingDirectory}</small>
-          {app.registered === false && <small>登録情報なし</small>}
+          {app.workingDirectory && (
+            <small className="path-line" title={app.workingDirectory}>{app.workingDirectory}</small>
+          )}
+          {app.registered === false && <small className="muted-tag">登録情報なし</small>}
         </td>
         <td>
           <State app={app} pending={pending} />
         </td>
-        <td className="number">{app.pid ?? "-"}</td>
-        <td className="number">
+        <td className="number mono">{app.pid ?? "-"}</td>
+        <td className="number mono">
           {running ? formatPorts(app.ports) : app.configuredPorts && app.configuredPorts.length > 0 ? (
-            <small>予定 {app.configuredPorts.join(", ")}</small>
+            <small className="mono">予定 {app.configuredPorts.join(", ")}</small>
           ) : formatPorts(app.ports)}
         </td>
-        <td className="number">{running ? formatTime(app.startedAt) : "-"}</td>
-        <td className="actions">
+        <td className="number mono">{running ? formatTime(app.startedAt) : "-"}</td>
+        <td className="actions" onClick={(event) => event.stopPropagation()}>
           <button type="button" onClick={showLogs}>ログ</button>
           <button type="button" disabled={locked || app.registered === false} onClick={showSettings}>設定</button>
           {running ? (
@@ -226,6 +252,7 @@ function AppRow({ app, pending, failure, disabled, showLogs, showSettings, run }
               </button>
               <button
                 type="button"
+                className="danger"
                 disabled={locked}
                 onClick={() => run("停止中…", "stop", () => stopApp(app.id, false))}
               >
@@ -235,6 +262,7 @@ function AppRow({ app, pending, failure, disabled, showLogs, showSettings, run }
           ) : (
             <button
               type="button"
+              className="btn-primary"
               disabled={locked || app.configError !== null}
               onClick={() => run("起動中…", "start", () => startApp(app.id))}
             >

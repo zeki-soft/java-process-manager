@@ -370,6 +370,50 @@ test("MCP等で設定された任意のプロセス表示名を一覧と確認�
   ).toBeTruthy();
 });
 
+test("管理画面内のログプレビュー画面を開閉・行選択連動・出力切替・詳細ログ移行できる", async () => {
+  let tick = 0;
+  handlers.log_runs = ({ id }) => [{ id: `run-${id}`, startedAt: "2026-12-29T00:00:00Z" }];
+  handlers.log_page = ({ id, stream }) => ({
+    segments: [{ part: null, bytes: 32 }],
+    text: `${id}:${stream}:line-${++tick}\n`,
+    start: 0,
+    end: 32,
+    size: 32,
+    warning: null,
+  });
+
+  await open();
+  // 初期状態では閉じており、ログ取得は行わない。
+  expect(screen.queryByRole("region", { name: "ログプレビュー" })).toBeNull();
+  expect(calls("log_runs")).toHaveLength(0);
+
+  // ログプレビューを開くと実行中アプリ（api）が選択されて表示される。
+  await click(screen.getByRole("button", { name: "ログプレビュー" }));
+  const preview = screen.getByRole("region", { name: "ログプレビュー" });
+  expect(within(preview).getByText(/api:stdout:line-1/)).toBeTruthy();
+
+  // 1秒後に自動追尾で更新される。
+  await advance(1000);
+  expect(within(preview).getByText(/api:stdout:line-2/)).toBeTruthy();
+
+  // stderr に切り替えられる。
+  await click(button(preview, "stderr"));
+  expect(within(preview).getByText(/api:stderr:line-3/)).toBeTruthy();
+
+  // 一覧の別アプリ行をクリックするとプレビュー対象が切り替わる。
+  await click(row("adminアプリ").querySelector("tr")!);
+  expect(within(preview).getByText(/admin:stderr:line-4/)).toBeTruthy();
+
+  // 「詳細ログ…」から既存のモーダルダイアログを開ける。
+  await click(button(preview, "詳細ログ…"));
+  expect(screen.getByRole("dialog", { name: "adminアプリのコンソールログ" })).toBeTruthy();
+  await click(button(screen.getByRole("dialog"), "閉じる"));
+
+  // プレビューを閉じられる。
+  await click(within(preview).getByRole("button", { name: "ログプレビューを閉じる" }));
+  expect(screen.queryByRole("region", { name: "ログプレビュー" })).toBeNull();
+});
+
 test("トレイで失敗した停止の理由を表示し、画面から強制終了できる", async () => {
   data.trayErrors = { api: { code: "stop_timeout", message: "トレイから停止できませんでした" } };
   handlers.stop_app = () => {

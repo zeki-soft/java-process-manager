@@ -12,8 +12,8 @@
     "windows": [
       {
         "title": "Java Process Manager",
-        "width": 900,
-        "height": 600,
+        "width": 1020,
+        "height": 680,
         "minWidth": 480,
         "minHeight": 320,
         "visible": false
