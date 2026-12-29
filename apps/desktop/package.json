@@ -12,6 +12,7 @@
     "test": "vitest run",
     "tauri": "tauri",
     "build:installer": "tauri build --config src-tauri/tauri.installer.conf.json",
+    "build:release-installer": "tauri build --config src-tauri/tauri.release.conf.json",
     "backend:dev": "cargo build --package java-managerd --package java-manager-cli && node scripts/stage-binaries.mjs debug",
     "backend:release": "cargo build --package java-managerd --package java-manager-cli --release && node scripts/stage-binaries.mjs release"
   },

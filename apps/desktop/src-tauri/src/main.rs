@@ -5,6 +5,7 @@ mod autostart;
 mod log_commands;
 mod settings_commands;
 mod tray;
+mod updater;
 
 use std::collections::BTreeMap;
 
@@ -143,6 +144,7 @@ fn main() {
             tray::show_window(app)
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(tray::Shared::default())
         .setup(|app| {
             tray::setup(app.handle())?;
@@ -199,6 +201,8 @@ fn main() {
             settings_commands::inspect_git,
             autostart_status,
             set_autostart,
+            updater::check_update,
+            updater::install_update,
         ])
         .build(context)
         .expect("GUIを起動できませんでした")

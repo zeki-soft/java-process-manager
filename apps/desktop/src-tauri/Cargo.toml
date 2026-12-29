@@ -14,6 +14,7 @@ serde.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
 tokio.workspace = true
 tray-icon = { version = "0.27", default-features = false }
 uuid = { version = "1", features = ["v5"] }
@@ -23,3 +24,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+serde_json.workspace = true

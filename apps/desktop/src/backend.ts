@@ -71,6 +71,17 @@ export type Overview = {
 
 export type BackendError = { code: string; message: string };
 
+export type UpdateCheckResult =
+  | {
+      status: "available";
+      currentVersion: string;
+      version: string;
+      date: string | null;
+      body: string | null;
+    }
+  | { status: "upToDate"; currentVersion: string }
+  | { status: "unconfigured"; currentVersion: string; reason: string };
+
 export type AppSettings = {
   id: string;
   name: string | null;
@@ -139,6 +150,8 @@ export const stopExternal = (pid: number, startedAt: string) =>
   invoke("stop_external", { pid, startedAt });
 export const fetchAutostart = () => invoke<boolean>("autostart_status");
 export const setAutostart = (enabled: boolean) => invoke<boolean>("set_autostart", { enabled });
+export const checkUpdate = () => invoke<UpdateCheckResult>("check_update");
+export const installUpdate = () => invoke<void>("install_update");
 
 /** Rust側のエラーは `{ code, message }` の形で届く。 */
 export function toBackendError(error: unknown): BackendError {

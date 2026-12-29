@@ -414,6 +414,48 @@ test("管理画面内のログプレビュー画面を開閉・行選択連動�
   expect(screen.queryByRole("region", { name: "ログプレビュー" })).toBeNull();
 });
 
+test("更新を確認し、新バージョンがあれば通知バナーからアップデートを実行できる", async () => {
+  handlers.check_update = () => ({ status: "upToDate", currentVersion: "0.1.0" });
+  await open();
+  // 起動時の自動チェックで最新ならバナーは出ない。
+  expect(screen.queryByText(/最新バージョンです/)).toBeNull();
+
+  // 手動確認では「最新バージョンです」を表示する。
+  await click(screen.getByRole("button", { name: "更新を確認" }));
+  expect(screen.getByText(/最新バージョンです（v0\.1\.0）/)).toBeTruthy();
+
+  // 更新がある場合は「今すぐ更新」から install_update を呼べる。
+  handlers.check_update = () => ({
+    status: "available",
+    currentVersion: "0.1.0",
+    version: "0.2.0",
+    date: "2026-12-29T00:00:00Z",
+    body: "不具合修正とログプレビュー追加",
+  });
+  handlers.install_update = () => undefined;
+  await click(screen.getByRole("button", { name: "更新を確認" }));
+  expect(screen.getByText(/v0\.2\.0/)).toBeTruthy();
+  expect(screen.getByText("不具合修正とログプレビュー追加")).toBeTruthy();
+  await click(screen.getByRole("button", { name: "今すぐ更新" }));
+  expect(calls("install_update")).toHaveLength(1);
+});
+
+test("更新適用に失敗した場合はエラーを表示する", async () => {
+  handlers.check_update = () => ({
+    status: "available",
+    currentVersion: "0.1.0",
+    version: "0.2.0",
+    date: null,
+    body: null,
+  });
+  handlers.install_update = () => {
+    throw { code: "update_download_failed", message: "署名検証に失敗しました" };
+  };
+  await open();
+  await click(screen.getByRole("button", { name: "今すぐ更新" }));
+  expect(screen.getByRole("alert").textContent).toContain("署名検証に失敗しました");
+});
+
 test("トレイで失敗した停止の理由を表示し、画面から強制終了できる", async () => {
   data.trayErrors = { api: { code: "stop_timeout", message: "トレイから停止できませんでした" } };
   handlers.stop_app = () => {

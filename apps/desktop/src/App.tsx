@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
 import { AppTable } from "./AppTable";
-import { type AppOverview, fetchAutostart, setAutostart, toBackendError } from "./backend";
+import {
+  type AppOverview,
+  type UpdateCheckResult,
+  checkUpdate,
+  fetchAutostart,
+  installUpdate,
+  setAutostart,
+  toBackendError,
+} from "./backend";
 import { ExternalTable } from "./ExternalTable";
 import { LogDialog } from "./LogDialog";
 import { LogPreviewPane } from "./LogPreviewPane";
@@ -23,6 +31,10 @@ export default function App() {
   const [autostart, setAutostartState] = useState<boolean | null>(null);
   const [autostartBusy, setAutostartBusy] = useState(false);
   const [autostartError, setAutostartError] = useState<string | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateState, setUpdateState] = useState<UpdateCheckResult | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const disabled = connection.state !== "connected";
   const apps = overview?.apps ?? [];
 
@@ -31,6 +43,14 @@ export default function App() {
     void fetchAutostart()
       .then((value) => {
         if (active && typeof value === "boolean") setAutostartState(value);
+      })
+      .catch(() => {});
+    // 起動時にバックグラウンドで1回だけ更新を確認する。更新ありのときだけバナーを出す。
+    void checkUpdate()
+      .then((result) => {
+        if (active && result && result.status === "available") {
+          setUpdateState(result);
+        }
       })
       .catch(() => {});
     return () => {
@@ -60,6 +80,30 @@ export default function App() {
       setAutostartError(toBackendError(error).message);
     } finally {
       setAutostartBusy(false);
+    }
+  };
+
+  const runUpdateCheck = async () => {
+    setUpdateChecking(true);
+    setUpdateError(null);
+    try {
+      const result = await checkUpdate();
+      if (result) setUpdateState(result);
+    } catch (error) {
+      setUpdateError(toBackendError(error).message);
+    } finally {
+      setUpdateChecking(false);
+    }
+  };
+
+  const runInstallUpdate = async () => {
+    setUpdateInstalling(true);
+    setUpdateError(null);
+    try {
+      await installUpdate();
+    } catch (error) {
+      setUpdateError(toBackendError(error).message);
+      setUpdateInstalling(false);
     }
   };
 
@@ -97,6 +141,14 @@ export default function App() {
         <div className="topbar-right">
           <button
             type="button"
+            className="btn-ghost"
+            disabled={updateChecking || updateInstalling}
+            onClick={() => void runUpdateCheck()}
+          >
+            {updateChecking ? "更新を確認中…" : "更新を確認"}
+          </button>
+          <button
+            type="button"
             className={`btn-toggle${previewOpen ? " active" : ""}`}
             aria-pressed={previewOpen}
             onClick={togglePreview}
@@ -120,8 +172,58 @@ export default function App() {
         </div>
       </header>
 
-      {(connection.state === "disconnected" || overview?.configError || autostartError) && (
+      {(connection.state === "disconnected" ||
+        overview?.configError ||
+        autostartError ||
+        updateState ||
+        updateError) && (
         <div className="banners">
+          {updateState?.status === "available" && (
+            <div className="notice update-banner" role="status">
+              <div className="update-banner-text">
+                <p>
+                  新しいバージョン <strong>v{updateState.version}</strong> が利用可能です（現在 v{updateState.currentVersion}）。
+                  更新中も起動中のJavaアプリは動き続けます。
+                </p>
+                {updateState.body && <small>{updateState.body}</small>}
+              </div>
+              <div className="update-banner-actions">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={updateInstalling}
+                  onClick={() => void runInstallUpdate()}
+                >
+                  {updateInstalling ? "更新を適用中…" : "今すぐ更新"}
+                </button>
+                <button
+                  type="button"
+                  disabled={updateInstalling}
+                  onClick={() => setUpdateState(null)}
+                >
+                  あとで
+                </button>
+              </div>
+            </div>
+          )}
+          {updateState?.status === "upToDate" && (
+            <div className="notice info-banner" role="status">
+              <p>最新バージョンです（v{updateState.currentVersion}）。</p>
+              <button type="button" onClick={() => setUpdateState(null)}>閉じる</button>
+            </div>
+          )}
+          {updateState?.status === "unconfigured" && (
+            <div className="notice info-banner" role="status">
+              <p>{updateState.reason}</p>
+              <button type="button" onClick={() => setUpdateState(null)}>閉じる</button>
+            </div>
+          )}
+          {updateError && (
+            <div className="notice" role="alert">
+              <p>{updateError}</p>
+              <button type="button" onClick={() => setUpdateError(null)}>閉じる</button>
+            </div>
+          )}
           {connection.state === "disconnected" && (
             <div className="notice">
               <p>
