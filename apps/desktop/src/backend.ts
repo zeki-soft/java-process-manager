@@ -31,6 +31,7 @@ export function gitLabel(git: GitInfo): string {
 export type AppOverview = {
   id: string;
   name: string;
+  displayName?: string | null;
   registered?: boolean;
   state: "running" | "stopped" | "failed";
   pid: number | null;
@@ -50,6 +51,7 @@ export type AppOverview = {
 export type JavaProcess = {
   pid: number;
   name: string;
+  displayName?: string | null;
   command: string | null;
   startedAt: string | null;
   workingDirectory: string | null;

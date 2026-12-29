@@ -45,6 +45,10 @@ impl Paths {
         self.data.join("state.json")
     }
 
+    pub fn process_names_file(&self) -> PathBuf {
+        self.data.join("process-names.json")
+    }
+
     /// アプリの標準出力と標準エラー出力。
     pub fn logs(&self, id: &str) -> (PathBuf, PathBuf) {
         let logs = self.logs_dir();

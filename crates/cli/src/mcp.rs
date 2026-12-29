@@ -419,6 +419,33 @@ fn tool_definitions(policy: &Policy) -> Value {
                 "idempotentHint": true,
                 "openWorldHint": false
             }
+        },
+        {
+            "name": "set_java_process_name",
+            "description": format!("Set, update, or clear a custom display name for a running Java process (including externally started apps such as Spring Boot). The name is bound to the process start time so it is automatically cleared on exit or PID reuse and reflected across GUI, CLI, and MCP.{write_note}"),
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["pid"],
+                "properties": {
+                    "pid": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "PID of the running Java process (obtain from list_java_processes)."
+                    },
+                    "name": {
+                        "type": ["string", "null"],
+                        "maxLength": 120,
+                        "description": "Custom display name (1..=120 chars, no control chars). Omit, pass null, or pass empty string to clear."
+                    }
+                }
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }
     ])
 }
@@ -462,6 +489,14 @@ struct LogsArgs {
     tail: u16,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetProcessNameArgs {
+    pid: u32,
+    #[serde(default)]
+    name: Option<String>,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -496,6 +531,7 @@ async fn handle_tool_call(id: Value, params: &Value, client: &Client, policy: &P
         "stop_java_application" => call_stop(arguments, client, policy).await,
         "restart_java_application" => call_restart(arguments, client, policy).await,
         "get_java_application_logs" => call_logs(arguments, client, policy).await,
+        "set_java_process_name" => call_set_process_name(arguments, client, policy).await,
         _ => return rpc_error(id, -32602, &format!("Unknown tool: {name}")),
     };
     rpc_ok(id, result)
@@ -647,6 +683,55 @@ async fn call_logs(arguments: Value, client: &Client, policy: &Policy) -> Value 
             }
             tool_ok(value)
         }
+        Err(error) => from_client_error(error),
+    }
+}
+
+async fn call_set_process_name(arguments: Value, client: &Client, policy: &Policy) -> Value {
+    let args: SetProcessNameArgs = match parse_args(arguments) {
+        Ok(args) => args,
+        Err(error) => return error,
+    };
+    if args.pid == 0 {
+        return tool_error(
+            "invalid_arguments",
+            "pid は1以上の整数で指定してください",
+            None,
+        );
+    }
+    if policy.read_only {
+        return tool_error(
+            "read_only_mode",
+            "このMCPサーバーは読み取り専用（--read-only）で起動されているため、変更操作は許可されていません",
+            None,
+        );
+    }
+    if let Err(error) = ensure_daemon(client).await {
+        return error;
+    }
+    if policy.allowed_apps.is_some() {
+        let processes = match client.list().await {
+            Ok(list) => list.processes,
+            Err(error) => return from_client_error(error),
+        };
+        let allowed = processes
+            .iter()
+            .find(|process| process.pid == args.pid)
+            .and_then(|process| process.app_id.as_deref())
+            .is_some_and(|app_id| policy.is_app_allowed(app_id));
+        if !allowed {
+            return tool_error(
+                "app_not_allowed",
+                &format!(
+                    "PID {} はこのMCPセッションの許可リストに含まれるアプリではありません",
+                    args.pid
+                ),
+                None,
+            );
+        }
+    }
+    match client.set_process_name(args.pid, args.name).await {
+        Ok(result) => tool_ok(json!(result)),
         Err(error) => from_client_error(error),
     }
 }
@@ -822,6 +907,7 @@ mod tests {
                 "stop_java_application",
                 "restart_java_application",
                 "get_java_application_logs",
+                "set_java_process_name",
             ]
         );
     }

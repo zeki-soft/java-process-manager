@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     apps::{
-        AppStatus, Overview, StoppedProcess,
+        AppStatus, Overview, ProcessNameResult, StoppedProcess,
         settings::{DeleteResult, SaveResult, SaveSettings, SettingsView},
     },
     git::GitInspection,
@@ -176,6 +176,14 @@ impl Client {
         started_at: DateTime<Utc>,
     ) -> Result<StoppedProcess, ClientError> {
         self.request(Method::StopExternal { pid, started_at }).await
+    }
+
+    pub async fn set_process_name(
+        &self,
+        pid: u32,
+        name: Option<String>,
+    ) -> Result<ProcessNameResult, ClientError> {
+        self.request(Method::SetProcessName { pid, name }).await
     }
 
     pub async fn shutdown(&self) -> Result<DaemonInfo, ClientError> {

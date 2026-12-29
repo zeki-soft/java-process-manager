@@ -56,7 +56,10 @@ export function ExternalTable({ processes, disabled, refresh }: Props) {
             <tr key={process.pid}>
               <td title={process.command ?? undefined}>
                 <div className="app-title">
-                  <span>{process.name}</span>
+                  <span>{process.displayName ?? process.name}</span>
+                  {process.displayName && (
+                    <span className="process-origin">({process.name})</span>
+                  )}
                   {process.git && (
                     <span className="git-badge" title={process.git.worktreePath}>
                       {gitLabel(process.git)}
@@ -110,10 +113,13 @@ function ConfirmDialog({ process, disabled, onCancel, onConfirm }: DialogProps) 
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
+  const label = process.displayName
+    ? `${process.displayName} / ${process.name}`
+    : process.name;
   return (
     <dialog ref={dialog} aria-labelledby="confirm-title" onClose={onCancel}>
       <h2 id="confirm-title">
-        {process.name}（PID {process.pid}）を強制終了しますか？
+        {label}（PID {process.pid}）を強制終了しますか？
       </h2>
       <p>終了処理は動きません。保存していないデータは失われます。</p>
       <dl>

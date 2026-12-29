@@ -150,11 +150,13 @@ pub fn status(status: &AppStatus) -> String {
             ),
         },
     };
-    let mut lines = vec![format!(
-        "{}（{}）: {state}",
-        printable(&status.name),
-        status.id
-    )];
+    let title = match &status.display_name {
+        Some(display) if display != &status.name => {
+            format!("{} / {}", printable(display), printable(&status.name))
+        }
+        _ => printable(&status.name),
+    };
+    let mut lines = vec![format!("{title}（{}）: {state}", status.id)];
     if let Some(git) = &status.git {
         let missing = if git.missing { " [削除済み]" } else { "" };
         lines.push(format!(
@@ -208,9 +210,13 @@ fn row(process: &JavaProcess) -> [String; HEADER.len()] {
         Some(id) => format!("管理対象: {id}"),
         None => "外部起動".to_owned(),
     };
+    let name = match &process.display_name {
+        Some(display) => format!("{} ({})", printable(display), printable(&process.name)),
+        None => printable(&process.name),
+    };
     [
         process.pid.to_string(),
-        printable(&process.name),
+        name,
         text(&process.java_version),
         ports,
         time(process.started_at),
@@ -258,6 +264,7 @@ mod tests {
             ports: None,
             managed: false,
             app_id: None,
+            display_name: None,
             git: None,
             working_directory_missing: false,
         }

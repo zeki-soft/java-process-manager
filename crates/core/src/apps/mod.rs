@@ -1,6 +1,7 @@
 //! 登録したJavaアプリの起動・停止・再起動。
 
 mod config;
+mod labels;
 mod output;
 mod secret;
 pub mod settings;
@@ -29,6 +30,7 @@ use crate::{
     paths::Paths,
     process::ProcessHandle,
 };
+use labels::{ProcessLabel, ProcessLabels};
 use state::{Record, Records};
 
 /// 補助プロセスとして呼ばれたことを示す、常駐プロセスの引数。
@@ -82,6 +84,8 @@ pub enum StopReason {
 pub struct AppStatus {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     pub state: AppState,
     pub pid: Option<u32>,
     pub started_at: Option<DateTime<Utc>>,
@@ -105,6 +109,18 @@ pub struct AppStatus {
 pub struct StoppedProcess {
     pub stopped: bool,
     pub pid: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessNameResult {
+    pub pid: u32,
+    pub display_name: Option<String>,
+    pub process_name: Option<String>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub working_directory: Option<String>,
+    pub managed: bool,
+    pub app_id: Option<String>,
 }
 
 /// 画面に出す内容。1回の調査の結果なので、互いに食い違わない。
@@ -155,6 +171,8 @@ struct Inner {
     records: Records,
     /// `Record::Running` のものだけを持つ。
     handles: HashMap<String, Arc<ProcessHandle>>,
+    /// 実行中のJavaプロセスに付けた任意の名前。
+    labels: ProcessLabels,
 }
 
 impl Manager {
@@ -162,6 +180,7 @@ impl Manager {
     pub fn load(paths: Paths) -> io::Result<Self> {
         let mut inner = Inner {
             records: state::load(&paths.state_file())?,
+            labels: labels::load(&paths.process_names_file())?,
             ..Default::default()
         };
         for (id, record) in &mut inner.records {
@@ -204,8 +223,12 @@ impl Manager {
 
     pub fn status(&self, id: &str) -> Result<AppStatus, AppError> {
         let configured = config::find(&self.paths.apps_file(), id).ok();
-        if let Some(record) = self.refreshed().records.get(id) {
+        let inner = self.refreshed();
+        if let Some(record) = inner.records.get(id) {
             let mut status = self.describe(id, record);
+            if let Some(pid) = status.pid {
+                status.display_name = inner.label_for(pid);
+            }
             if status.state != AppState::Running
                 && let Some(config) = configured
             {
@@ -224,6 +247,7 @@ impl Manager {
             }
             return Ok(status);
         }
+        drop(inner);
         let config = config::find(&self.paths.apps_file(), id)?;
         let git = git::resolve(&config.working_directory, config.git.as_ref());
         Ok(AppStatus {
@@ -359,6 +383,7 @@ impl Manager {
         for process in &mut list.processes {
             process.app_id = inner.managed_id(process.pid);
             process.managed = process.app_id.is_some();
+            process.display_name = inner.label_for(process.pid);
         }
         Ok(list)
     }
@@ -407,6 +432,9 @@ impl Manager {
                 .iter()
                 .find(|process| Some(process.pid) == status.pid);
             if status.state == AppState::Running {
+                if let Some(pid) = status.pid {
+                    status.display_name = inner.label_for(pid);
+                }
                 if status.working_directory.is_none() {
                     status.working_directory = process
                         .and_then(|process| process.working_directory.clone())
@@ -537,6 +565,103 @@ impl Manager {
             Some(_) => Ok(StoppedProcess { stopped: true, pid }),
             None => Err(failed(io::ErrorKind::TimedOut.into())),
         }
+    }
+
+    /// 実行中のJavaプロセスに任意の名前を設定・変更・解除する。
+    /// PIDの再利用で無関係なプロセスに名前が残らないよう、起動時刻と紐付けて保存する。
+    pub async fn set_process_name(
+        &self,
+        pid: u32,
+        name: Option<String>,
+    ) -> Result<ProcessNameResult, AppError> {
+        if pid == 0 {
+            return Err(AppError::new(
+                "invalid_arguments",
+                "PIDは1以上の整数で指定してください",
+            ));
+        }
+        let normalized = labels::normalize_name(name)?;
+        let inspected = tokio::task::spawn_blocking(move || inspect_running_java(pid))
+            .await
+            .map_err(|error| AppError::new("process_name_failed", error.to_string()))??;
+
+        let (display_name, app_id, fallback_created) = {
+            let mut inner = self.refreshed();
+            match (normalized, inspected) {
+                (Some(label_name), Some(created)) => {
+                    let previous = inner.labels.insert(
+                        pid,
+                        ProcessLabel {
+                            created,
+                            name: label_name.clone(),
+                        },
+                    );
+                    if let Err(error) =
+                        labels::save(&self.paths.process_names_file(), &inner.labels)
+                    {
+                        match previous {
+                            Some(previous) => inner.labels.insert(pid, previous),
+                            None => inner.labels.remove(&pid),
+                        };
+                        return Err(AppError::new(
+                            "process_name_io",
+                            format!("プロセス名を保存できません: {error}"),
+                        ));
+                    }
+                    let app_id = inner.managed_id(pid);
+                    (Some(label_name), app_id, Some(created))
+                }
+                (Some(_), None) => {
+                    return Err(AppError::new(
+                        "process_not_found",
+                        format!("PID {pid} の実行中のJavaプロセスは見つかりません"),
+                    ));
+                }
+                (None, inspected) => {
+                    let existed = inner.labels.remove(&pid).is_some();
+                    if !existed && inspected.is_none() {
+                        return Err(AppError::new(
+                            "process_not_found",
+                            format!("PID {pid} の実行中のJavaプロセスは見つかりません"),
+                        ));
+                    }
+                    if existed
+                        && let Err(error) =
+                            labels::save(&self.paths.process_names_file(), &inner.labels)
+                    {
+                        return Err(AppError::new(
+                            "process_name_io",
+                            format!("プロセス名を更新できません: {error}"),
+                        ));
+                    }
+                    let app_id = inner.managed_id(pid);
+                    (None, app_id, inspected)
+                }
+            }
+        };
+
+        let live = self.find_live_process(pid).await;
+        Ok(ProcessNameResult {
+            pid,
+            display_name,
+            process_name: live.as_ref().map(|p| p.name.clone()),
+            started_at: live
+                .as_ref()
+                .and_then(|p| p.started_at)
+                .or_else(|| fallback_created.and_then(crate::process::to_datetime)),
+            working_directory: live.and_then(|p| p.working_directory),
+            managed: app_id.is_some(),
+            app_id,
+        })
+    }
+
+    async fn find_live_process(&self, pid: u32) -> Option<JavaProcess> {
+        self.list()
+            .await
+            .ok()?
+            .processes
+            .into_iter()
+            .find(|process| process.pid == pid)
     }
 
     async fn check_port_conflicts(
@@ -779,6 +904,7 @@ impl Manager {
             // 保存できなくても、動いている間の答えは正しい。
             let _ = state::save(&self.paths.state_file(), &inner.records);
         }
+        inner.prune_labels(&self.paths);
         guard
     }
 
@@ -799,6 +925,7 @@ impl Manager {
         AppStatus {
             id: id.to_owned(),
             name: id.to_owned(),
+            display_name: None,
             state: AppState::Stopped,
             pid: None,
             started_at: None,
@@ -875,6 +1002,48 @@ impl Inner {
             .find(|(_, process)| process.pid == pid)
             .map(|(id, _)| id.clone())
     }
+
+    fn label_for(&self, pid: u32) -> Option<String> {
+        self.labels.get(&pid).map(|label| label.name.clone())
+    }
+
+    /// 終了したプロセスや起動時刻が変わったPIDのラベルを自動で整理する。
+    fn prune_labels(&mut self, paths: &Paths) {
+        if self.labels.is_empty() {
+            return;
+        }
+        let before = self.labels.len();
+        self.labels.retain(|&pid, label| {
+            let Ok(process) = ProcessHandle::open(pid) else {
+                return false;
+            };
+            process.exit().ok() == Some(None) && process.created().ok() == Some(label.created)
+        });
+        if self.labels.len() != before {
+            let _ = labels::save(&paths.process_names_file(), &self.labels);
+        }
+    }
+}
+
+fn inspect_running_java(pid: u32) -> Result<Option<u64>, AppError> {
+    let process = match ProcessHandle::open(pid) {
+        Ok(process) => process,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            return Err(AppError::new(
+                "access_denied",
+                format!("PID {pid} を確認する権限がありません"),
+            ));
+        }
+        Err(_) => return Ok(None),
+    };
+    let alive = process.exit().ok() == Some(None);
+    if !alive || !java::is_java(pid) {
+        return Ok(None);
+    }
+    process
+        .created()
+        .map(Some)
+        .map_err(|error| AppError::new("process_name_failed", error.to_string()))
 }
 
 fn format_pid_owner(pid: u32, running_owners: &BTreeMap<u32, (String, Option<GitInfo>)>) -> String {

@@ -31,6 +31,9 @@ pub struct JavaProcess {
     pub managed: bool,
     /// 管理対象のアプリID。
     pub app_id: Option<String>,
+    /// MCP等で付けた任意の表示名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// 作業フォルダから検出したGitワークツリー情報。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<GitInfo>,
@@ -146,6 +149,7 @@ pub fn list() -> io::Result<ProcessList> {
                     .map(|ports| ports.get(&pid).cloned().unwrap_or_default()),
                 managed: false,
                 app_id: None,
+                display_name: None,
                 git,
                 working_directory_missing,
             }
