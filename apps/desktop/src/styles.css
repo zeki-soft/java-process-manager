@@ -790,6 +790,79 @@ pre {
   border-radius: 0;
 }
 
+.log-line {
+  min-height: 1.5em;
+}
+
+.log-lvl-error {
+  color: #ff7b72;
+  font-weight: 600;
+}
+
+.log-lvl-warn {
+  color: #f2cc60;
+  font-weight: 600;
+}
+
+.log-lvl-info {
+  color: #58a6ff;
+  font-weight: 600;
+}
+
+.log-lvl-debug {
+  color: #8b949e;
+}
+
+.log-match {
+  background: rgb(242 204 96 / 34%);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.log-match.active {
+  background: #d97706;
+  color: #ffffff;
+  outline: 1px solid #fbbf24;
+}
+
+.log-search-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+}
+
+.log-search-bar input[type="search"] {
+  width: 12.5rem;
+  padding: 0.18rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88em;
+}
+
+.preview-dock .log-search-bar input[type="search"] {
+  width: 10.5rem;
+  border-color: var(--console-border);
+  background: var(--console-bg);
+  color: var(--console-text);
+}
+
+.log-search-count {
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  color: var(--muted);
+  white-space: nowrap;
+  padding: 0 0.2rem;
+}
+
+.preview-dock .log-search-count {
+  color: var(--console-muted);
+}
+
 /* Statusbar */
 .statusbar {
   display: flex;

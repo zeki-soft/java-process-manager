@@ -1,5 +1,6 @@
 import { type MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from "react";
 import { type AppOverview, type LogPage, type LogStream, logPage, logRuns, toBackendError } from "./backend";
+import { LogConsole, LogSearchBar, useLogSearch } from "./LogView";
 
 type Props = {
   apps: AppOverview[];
@@ -35,6 +36,7 @@ export function LogPreviewPane({
   const [page, setPage] = useState<LogPage | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const search = useLogSearch(page?.text ?? "");
 
   useEffect(() => {
     setPage(null);
@@ -71,12 +73,6 @@ export function LogPreviewPane({
       clearTimeout(timer);
     };
   }, [appId, stream, follow]);
-
-  useEffect(() => {
-    if (follow && viewport.current) {
-      viewport.current.scrollTop = viewport.current.scrollHeight;
-    }
-  }, [follow, page]);
 
   const startResize = (event: ReactMouseEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -153,6 +149,7 @@ export function LogPreviewPane({
           </div>
         </div>
         <div className="dock-actions">
+          <LogSearchBar search={search} compact />
           <button
             type="button"
             className="btn-ghost"
@@ -196,13 +193,12 @@ export function LogPreviewPane({
             登録したアプリを選択すると、最新のコンソールログをここにプレビュー表示します。
           </p>
         ) : page?.text ? (
-          <pre
+          <LogConsole
+            search={search}
+            viewport={viewport}
             className={`console-output dock-console${wrap ? " wrap" : ""}`}
-            ref={viewport}
-            tabIndex={0}
-          >
-            {page.text}
-          </pre>
+            follow={follow}
+          />
         ) : !error ? (
           <p className="dock-empty">
             {loaded ? "この出力のログはありません。" : "読み込み中…"}
