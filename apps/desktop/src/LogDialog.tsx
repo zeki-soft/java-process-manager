@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { type AppOverview, type LogPage, type LogRun, type LogStream, logPage, logRuns, saveLogText, toBackendError } from "./backend";
+import { LogConsole, LogSearchBar, useLogSearch } from "./LogView";
 
 const runTime = new Intl.DateTimeFormat("ja-JP", { dateStyle: "short", timeStyle: "medium" });
 
@@ -16,6 +17,7 @@ export function LogDialog({ app, onClose }: { app: AppOverview; onClose: () => v
   const [saveState, setSaveState] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const live = run === "" && part === null && end === null;
+  const search = useLogSearch(page?.text ?? "");
 
   useEffect(() => { dialog.current?.showModal(); }, []);
 
@@ -47,10 +49,6 @@ export function LogDialog({ app, onClose }: { app: AppOverview; onClose: () => v
       clearTimeout(timer);
     };
   }, [app.id, run, stream, part, end, live]);
-
-  useEffect(() => {
-    if (live && viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
-  }, [live, page]);
 
   const resetPage = () => {
     setPage(null);
@@ -127,11 +125,17 @@ export function LogDialog({ app, onClose }: { app: AppOverview; onClose: () => v
               ))}
             </select>
           </label>
+          <LogSearchBar search={search} />
         </div>
         {error && <p className="warning" role="alert">{error}</p>}
         {page?.warning && <p className="warning" role="status">{page.warning}</p>}
         {page?.text ? (
-          <pre className="console-output" ref={viewport} tabIndex={0}>{page.text}</pre>
+          <LogConsole
+            search={search}
+            viewport={viewport}
+            className="console-output"
+            follow={live}
+          />
         ) : !error && (
           <p className="console-output empty">{!runs || (runs.length > 0 && !page) ? "読み込み中…" : "この出力のログはありません。"}</p>
         )}

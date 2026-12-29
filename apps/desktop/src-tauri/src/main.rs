@@ -139,12 +139,15 @@ fn main() {
             .push_str(&format!(".{}", id.simple()));
     }
 
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             tray::show_window(app)
         }))
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init());
+    if let Some(pubkey) = updater::configured_pubkey() {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().pubkey(pubkey).build());
+    }
+    builder
         .manage(tray::Shared::default())
         .setup(|app| {
             tray::setup(app.handle())?;

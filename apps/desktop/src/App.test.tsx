@@ -456,6 +456,46 @@ test("更新適用に失敗した場合はエラーを表示する", async () =>
   expect(screen.getByRole("alert").textContent).toContain("署名検証に失敗しました");
 });
 
+test("ログプレビューと詳細ログでANSIカラー・ログレベル色分け・検索絞り込みができる", async () => {
+  handlers.log_runs = () => [{ id: "run-1", startedAt: "2026-12-29T00:00:00Z" }];
+  handlers.log_page = () => ({
+    segments: [{ part: null, bytes: 120 }],
+    text: [
+      "\x1b[32mStarted\x1b[0m OrderService on 8080",
+      "2026-12-29 ERROR Failed to connect OrderService",
+      "2026-12-29 WARN  Retry scheduled",
+    ].join("\n"),
+    start: 0,
+    end: 120,
+    size: 120,
+    warning: null,
+  });
+
+  await open();
+  await click(screen.getByRole("button", { name: "ログプレビュー" }));
+  const preview = screen.getByRole("region", { name: "ログプレビュー" });
+  expect(preview.textContent).not.toContain("\x1b[");
+  expect(preview.querySelector(".log-lvl-error")?.textContent).toBe("ERROR");
+  expect(preview.querySelector(".log-lvl-warn")?.textContent).toBe("WARN");
+
+  const searchInput = within(preview).getByRole("searchbox", { name: "ログを検索" });
+  fireEvent.change(searchInput, { target: { value: "orderservice" } });
+  expect(within(preview).getByText("1 / 2 件")).toBeTruthy();
+  await click(within(preview).getByRole("button", { name: "次の候補" }));
+  expect(within(preview).getByText("2 / 2 件")).toBeTruthy();
+
+  await click(within(preview).getByRole("button", { name: "一致行のみ" }));
+  expect(within(preview).queryByText(/Retry scheduled/)).toBeNull();
+  expect(within(preview).getByText(/Failed to connect/)).toBeTruthy();
+
+  // 詳細ログモーダルでも同様に検索できる。
+  await click(button(preview, "詳細ログ…"));
+  const dialog = screen.getByRole("dialog", { name: "apiアプリのコンソールログ" });
+  const dialogSearch = within(dialog).getByRole("searchbox", { name: "ログを検索" });
+  fireEvent.change(dialogSearch, { target: { value: "Retry" } });
+  expect(within(dialog).getByText("1 / 1 件")).toBeTruthy();
+});
+
 test("トレイで失敗した停止の理由を表示し、画面から強制終了できる", async () => {
   data.trayErrors = { api: { code: "stop_timeout", message: "トレイから停止できませんでした" } };
   handlers.stop_app = () => {

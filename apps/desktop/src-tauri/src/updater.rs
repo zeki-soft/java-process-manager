@@ -32,7 +32,7 @@ pub enum UpdateCheckResult {
     },
 }
 
-fn configured_pubkey() -> Option<&'static str> {
+pub(crate) fn configured_pubkey() -> Option<&'static str> {
     option_env!("JPM_UPDATER_PUBKEY")
         .map(str::trim)
         .filter(|value| !value.is_empty())
