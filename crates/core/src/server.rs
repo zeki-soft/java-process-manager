@@ -157,6 +157,7 @@ async fn respond(manager: &Manager, line: &[u8]) -> (Vec<u8>, bool) {
         Method::Restart { id, options } => reply(manager.restart(&id, options).await),
         Method::Status { id } => reply(manager.measured_status(&id).await),
         Method::Logs { id, lines, build } => reply(manager.logs(&id, lines, build).await),
+        Method::SearchLogs { id, query } => reply(manager.search_logs(&id, query).await),
         Method::InspectGit { path } => reply(Ok(manager.inspect_git(path).await)),
         Method::AppSettings { id } => reply(manager.app_settings(id).await),
         Method::SaveAppSettings { draft } => reply(manager.save_app_settings(*draft).await),

@@ -1,6 +1,7 @@
 //! Javaのコンソール出力。収集プロセスは常駐プロセスと独立して動く。
 
 mod capture;
+mod grep;
 mod search;
 
 use std::{
@@ -22,7 +23,9 @@ use crate::{apps::is_valid_id, paths::Paths};
 
 pub use capture::{COLLECT_ARG, collect};
 pub(crate) use capture::{DEFAULT_DAYS, launch_collector, prune};
-pub use search::{Filter, Found, Line, search};
+pub(crate) use grep::grep;
+pub use grep::{LogMatches, LogQuery, MAX_CONTEXT_LINES, MAX_MATCHES};
+pub use search::{Filter, Found, Level, Line, search};
 
 const LEGACY: &str = "legacy";
 /// 起動ではなく、最新のビルドの出力。
@@ -82,6 +85,15 @@ impl Stream {
 pub struct Run {
     id: String,
     started_at: Option<DateTime<Utc>>,
+}
+
+impl Run {
+    fn warning(&self, paths: &Paths, id: &str) -> io::Result<Option<String>> {
+        if self.id == LEGACY {
+            return Ok(None);
+        }
+        Ok(run_warning(&run_dir(paths, id, &self.id)?))
+    }
 }
 
 #[derive(Serialize)]
@@ -272,10 +284,15 @@ pub fn runs(paths: &Paths, id: &str) -> io::Result<Vec<Run>> {
     Ok(runs)
 }
 
-/// 画面で「最新の起動」を選んだときと同じ履歴から、両方の出力を読む。
+/// 画面で「最新の起動」を選んだときと同じ履歴。
+fn latest_run(paths: &Paths, id: &str) -> io::Result<Option<Run>> {
+    Ok(runs(paths, id)?.into_iter().find(|run| run.id != BUILD))
+}
+
+/// 最新の起動の、両方の出力を読む。
 pub(crate) fn tail(paths: &Paths, id: &str, limit: u16) -> io::Result<LogTail> {
     let mut result = LogTail::empty(id);
-    let Some(run) = runs(paths, id)?.into_iter().find(|run| run.id != BUILD) else {
+    let Some(run) = latest_run(paths, id)? else {
         return Ok(result);
     };
     if run.id == LEGACY {
@@ -286,8 +303,8 @@ pub(crate) fn tail(paths: &Paths, id: &str, limit: u16) -> io::Result<LogTail> {
         let folder = run_dir(paths, id, &run.id)?;
         result.stdout = tail_stream(&folder, Stream::Stdout, limit)?;
         result.stderr = tail_stream(&folder, Stream::Stderr, limit)?;
-        result.warning = run_warning(&folder);
     }
+    result.warning = run.warning(paths, id)?;
     result.run_id = Some(run.id);
     result.started_at = run.started_at;
     Ok(result)

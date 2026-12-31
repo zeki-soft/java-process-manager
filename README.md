@@ -138,7 +138,7 @@ npm run build:installer
 
 ```powershell
 ./target/release/java-manager.exe ping          # 接続を確認する（動いていなければ起動する）
-./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":14,"version":"0.1.0"}
+./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":15,"version":"0.1.0"}
 ./target/release/java-manager.exe list          # 実行中のJavaプロセスを一覧にする
 ./target/release/java-manager.exe list --json
 ./target/release/java-manager.exe list --all --json # 停止中を含む登録済みアプリと外部起動のJava
@@ -245,6 +245,7 @@ npm run build:installer
 | `stop_java_application` | `appId`, `confirm`（必須 `true`）, `force` | 指定アプリの停止（通常は正常終了、`force: true` で強制終了） |
 | `restart_java_application` | `appId`, `allowPortConflict`, `waitUntilReady`, `build` | 指定アプリの再起動 |
 | `get_java_application_logs` | `appId`, `tail`（1〜1000、既定 100） | 最新起動の `stdout` / `stderr` 末尾（`untrustedOutput: true` 付き） |
+| `search_java_application_logs` | `appId`, `query`, `regex`, `caseSensitive`, `level`, `stream`, `contextLines`, `limit` | 最新起動のログ全体からの[検索](#ログの検索)（`untrustedOutput: true` 付き） |
 | `set_java_process_name` | `pid`, `name`（1〜120文字、`null`/空文字で解除） | 実行中の Java プロセス（外部起動を含む）に任意の表示名を設定・変更・解除 |
 
 `set_java_process_name` で設定した名前は常駐プロセス側でプロセスの起動時刻と紐付けて管理され、GUI・CLI（`list` / `list --all`）・MCP（`list_java_processes`）のすべてに `displayName` として反映されます。プロセス終了や PID 再利用時は自動で整理されます。`--read-only` モードでは拒否され、`--allow-app` 指定時は許可対象アプリ以外の PID への設定を拒否します。
@@ -262,6 +263,24 @@ npm run build:installer
 `waitUntilReady` で待つ間は、同じ接続のほかの呼び出しも待ちます。クライアント側のツールの制限時間が `timeoutSeconds` より短い場合は、指定せずに起動し、`get_java_process_status` の `readiness` を確認してください。
 
 `build: true` で実行するのは、登録済みのビルドコマンドだけです。コマンドはMCPから指定も変更もできません。ビルドが終わるまで応答を返さないため、同じ接続のほかの呼び出しも待ちます。クライアントが先に時間切れになっても、ビルドと起動は続きます。進み具合は `get_java_process_status` の `buildingSince` で確認できます。
+
+### ログの検索
+
+`search_java_application_logs` は、最新の起動のログ全体（分割したファイルも含む）から探します。出力の多いアプリでも、読み取る量を抑えてエラーの箇所を見つけられます。
+
+```json
+// 例: ERRORを新しいほうから20件まで、前後5行と一緒に探す
+{ "appId": "order-api", "level": "ERROR" }
+
+// 例: スタックトレースの中の原因を探す
+{ "appId": "order-api", "query": "Caused by", "level": "ERROR", "contextLines": 0 }
+```
+
+- `query`（`regex: true` で正規表現、`caseSensitive: true` で大文字と小文字を区別）と `level`（`ERROR` / `WARN` / `INFO` / `DEBUG`。そのレベル以上）のどちらかが必須です。両方を指定すると、両方を満たす行を探します。
+- `level` だけで探すと、レベルが書かれた行だけを一致として数えます。続くスタックトレースは、`contextLines`（前後の行数。0〜50、既定5）の分だけ付きます。
+- `stream` は `stdout` / `stderr` / `both`（既定）です。`limit`（1〜200、既定20）は出力ごとの一致行の上限で、新しいものを優先します。
+- 結果は出力ごとに `matchedLines`（一致した行の総数）、`truncated`（省いた行があるか）、`blocks` で返します。`blocks` は連続する行のまとまりで、`startLine`（最初の行番号）、`matchLines`（一致した行の番号）、`lines`（本文）が入ります。行番号は、残っている最も古い行を1とします。
+- 本文は合計32KBまで、1行は1,000文字までです。長い行は一致箇所の周辺だけを返します。色のコードは除きます。
 
 ### Codex の接続設定例
 
