@@ -2,6 +2,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "publisher": "zeki-soft",
     "resources": {
       "resources/java-managerd.exe": "java-managerd.exe",
       "resources/java-manager.exe": "java-manager.exe"

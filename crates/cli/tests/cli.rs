@@ -99,6 +99,13 @@ fn daemon_start_status_stop_lifecycle() {
     let stopped = sandbox.json(&["daemon", "stop", "--json"]);
     assert_eq!(stopped["stopped"], true);
     assert_eq!(stopped["pid"], pid);
+    // 更新で実行ファイルを置き換えられるよう、プロセスが終わってから戻る。
+    let filter = format!("PID eq {pid}");
+    let tasks = Command::new("tasklist")
+        .args(["/NH", "/FI", &filter])
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&tasks.stdout).contains("java-managerd"));
 
     let after = sandbox.json(&["daemon", "status", "--json"]);
     assert_eq!(after["running"], false);

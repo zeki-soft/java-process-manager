@@ -7,8 +7,10 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-    Write-Host "==> 1/5 Schema check" -ForegroundColor Cyan
+    Write-Host "==> 1/5 Schema & release script checks" -ForegroundColor Cyan
     node scripts/check-schema.mjs
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    node --test scripts/release.test.mjs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "==> 2/5 Rust fmt" -ForegroundColor Cyan

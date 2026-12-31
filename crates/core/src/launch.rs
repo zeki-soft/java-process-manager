@@ -85,8 +85,8 @@ async fn ensure_running_with(
     }
 }
 
-/// 常駐プロセスを停止し、次の起動とぶつからないようパイプが消えるまで待つ。
-/// 動いていなければ何もせず `None` を返す。
+/// 常駐プロセスを停止し、次の起動や実行ファイルの置き換えとぶつからないよう、パイプが消えて
+/// プロセスが終わるまで待つ。動いていなければ何もせず `None` を返す。
 pub async fn stop(client: &Client) -> Result<Option<DaemonInfo>, ClientError> {
     let info = match client.shutdown().await {
         Ok(info) => info,
@@ -94,6 +94,8 @@ pub async fn stop(client: &Client) -> Result<Option<DaemonInfo>, ClientError> {
         Err(e) => return Err(e),
     };
     let deadline = Instant::now() + STOP_TIMEOUT;
+    // 開けなければ、もう終わっている。
+    let process = ProcessHandle::open(info.pid).ok();
     loop {
         match client.ping().await {
             Err(ClientError::NotRunning) => break,
@@ -101,6 +103,12 @@ pub async fn stop(client: &Client) -> Result<Option<DaemonInfo>, ClientError> {
             Ok(current) if current.pid != info.pid => break,
             _ if Instant::now() >= deadline => return Err(ClientError::Timeout),
             _ => sleep(POLL_INTERVAL).await,
+        }
+    }
+    if let Some(process) = process {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if process.wait(left).await?.is_none() {
+            return Err(ClientError::Timeout);
         }
     }
     Ok(Some(info))

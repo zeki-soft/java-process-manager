@@ -30,6 +30,9 @@ jobs:
       - name: Validate JSON schema
         run: node scripts/check-schema.mjs
 
+      - name: Test release scripts
+        run: node --test scripts/release.test.mjs
+
       - name: Install desktop dependencies
         working-directory: apps/desktop
         run: npm ci
@@ -107,10 +110,36 @@ jobs:
           if (-not $installers) { throw "Missing NSIS installer in target/release/bundle/nsis/" }
           $installers | Select-Object Name, Length
 
+      - name: Install, update and uninstall
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem "target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          ./scripts/test-installer.ps1 -Installer $installer.FullName
+
       - name: Upload NSIS installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-nsis-installer
           path: target/release/bundle/nsis/*-setup.exe
           retention-days: 7
+
+      # 使い捨ての鍵で、リリースと同じ手順を公開の直前まで行う。
+      - name: Rehearse the signed release build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $key = Join-Path $env:RUNNER_TEMP "updater.key"
+          Push-Location apps/desktop
+          npx tauri signer generate --ci -p "" -w $key | Out-Null
+          $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content $key -Raw
+          $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+          $env:JPM_UPDATER_PUBKEY = Get-Content "$key.pub" -Raw
+          npm run build:release-installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          $installer = Get-ChildItem "target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          $version = (Get-Content apps/desktop/package.json -Raw | ConvertFrom-Json).version
+          node scripts/generate-latest-json.mjs --installer $installer.FullName --signature "$($installer.FullName).sig" `
+            --repo "$env:GITHUB_REPOSITORY" --tag "v$version" --out (Join-Path $env:RUNNER_TEMP "latest.json")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if-no-files-found: error

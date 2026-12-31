@@ -120,9 +120,7 @@ pub async fn install_update(app: AppHandle) -> Result<(), CommandError> {
         })?;
 
     // 2. 更新適用直前に常駐プロセスを安全停止する（起動中のJavaアプリは動き続ける）。
-    if let Ok(client) = Client::for_current_user() {
-        let _ = launch::stop(&client).await;
-    }
+    stop_daemon(&Client::for_current_user()?).await?;
 
     // 3. NSIS インストーラーを実行して更新する。
     update.install(bytes).map_err(|error| CommandError {
@@ -133,9 +131,46 @@ pub async fn install_update(app: AppHandle) -> Result<(), CommandError> {
     app.restart();
 }
 
+/// 動いたままだと実行ファイルを置き換えられないので、止められなければ更新しない。
+async fn stop_daemon(client: &Client) -> Result<(), CommandError> {
+    launch::stop(client)
+        .await
+        .map(|_| ())
+        .map_err(|error| CommandError {
+            code: "daemon_stop_failed".to_owned(),
+            message: format!("常駐プロセスを停止できないため、更新を中断しました: {error}"),
+        })
+}
+
 #[cfg(test)]
 mod tests {
+    use tokio::{io::AsyncWriteExt, net::windows::named_pipe::ServerOptions};
+
     use super::*;
+
+    #[tokio::test]
+    async fn update_continues_only_when_the_daemon_is_not_running() {
+        let name = format!(r"\\.\pipe\java-manager-updater-test-{}", std::process::id());
+        let client = Client::new(name.as_str());
+        assert!(stop_daemon(&client).await.is_ok());
+
+        let mut server = ServerOptions::new().create(&name).unwrap();
+        let refuse = tokio::spawn(async move {
+            server.connect().await.unwrap();
+            let reply = r#"{"error":{"code":"refused","message":"停止できません"}}"#;
+            server.write_all(reply.as_bytes()).await.unwrap();
+            server.write_all(b"\n").await.unwrap();
+            server
+        });
+        let error = stop_daemon(&client).await.unwrap_err();
+        assert_eq!(error.code, "daemon_stop_failed");
+        assert!(
+            error.message.contains("停止できません"),
+            "{}",
+            error.message
+        );
+        drop(refuse.await);
+    }
 
     #[test]
     fn default_endpoint_is_valid_https_github_release_url() {
