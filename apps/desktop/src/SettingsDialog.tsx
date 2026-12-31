@@ -188,6 +188,12 @@ export function SettingsDialog({ app, source, groups, onClose, onSaved }: Props)
       setError({ code: "config_invalid", message: "環境変数名の空欄または重複があります。" });
       return;
     }
+    // 保存済みの値は画面に渡されないので、このまま保存すると空の値で上書きしてしまう。
+    const exposed = env.filter(isExposedWithoutValue).map((row) => `「${row.originalName}」`);
+    if (exposed.length > 0) {
+      setError({ code: "config_invalid", message: `${exposed.join("、")}の保存済みの値は、機密値でなくすと引き継げません。値を入れ直すか、「機密値」に戻してください。` });
+      return;
+    }
     const config: AppSettings = {
       ...form,
       jar: mode === "jar" ? form.jar : null,
@@ -432,7 +438,7 @@ export function SettingsDialog({ app, source, groups, onClose, onSaved }: Props)
                     <div key={row.key} className="settings-env-row">
                       <input aria-label={`環境変数名 ${index + 1}`} placeholder="名前" required value={row.name} onChange={(e) => updateEnv(row.key, { name: e.target.value })} />
                       <input aria-label={`環境変数の値 ${index + 1}`} type={row.protected ? "password" : "text"} autoComplete={row.protected ? "new-password" : "off"}
-                        placeholder={row.protected && row.originalName === row.name ? "保存済み。空欄で維持" : "値"}
+                        placeholder={row.protected && row.originalName === row.name ? "保存済み。空欄で維持" : isExposedWithoutValue(row) ? "値を入れ直してください" : "値"}
                         value={row.value} onChange={(e) => updateEnv(row.key, { value: e.target.value })} />
                       <label className="checkbox-label"><input type="checkbox" checked={row.protected} onChange={(e) => updateEnv(row.key, { protected: e.target.checked })} />機密値</label>
                       <button type="button" aria-label={`環境変数 ${index + 1} を削除`} onClick={() => { touch(); setEnv((all) => all.filter((item) => item.key !== row.key)); }}>削除</button>
@@ -487,6 +493,11 @@ function withImported(config: AppSettings, { imported, name, usedIds }: ImportSo
     ...config, id: suggestId(imported, usedIds), name, jdk, jar, classpath, mainClass, jvmOptions, args, ports,
     workingDirectory: workingDirectory ?? "",
   };
+}
+
+/** 保存済みの機密値を、値を入れないまま通常の値に変えようとしているか。 */
+function isExposedWithoutValue(row: EnvRow): boolean {
+  return !row.protected && row.originalName !== undefined && row.value === "";
 }
 
 function PathField({ label, value, required, placeholder, onChange, browse }: {
