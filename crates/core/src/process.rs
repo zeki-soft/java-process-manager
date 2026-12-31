@@ -10,14 +10,16 @@ use chrono::{DateTime, Utc};
 use tokio::time::{Instant, sleep};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE, WAIT_TIMEOUT},
+    Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_STATISTICS, TokenStatistics},
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
             TH32CS_SNAPPROCESS,
         },
         Threading::{
-            GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-            PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+            GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+            TerminateProcess, WaitForSingleObject,
         },
     },
 };
@@ -183,6 +185,32 @@ pub(crate) fn to_datetime(filetime: u64) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_micros(i64::try_from(filetime / 10).ok()? - UNIX_EPOCH_OFFSET)
 }
 
+/// 今のサインインを表す番号。サインインし直すと変わる。
+pub(crate) fn logon_session() -> io::Result<u64> {
+    let mut token = std::ptr::null_mut();
+    let mut statistics = TOKEN_STATISTICS::default();
+    let mut length = 0;
+    // SAFETY: 出力先はこの関数内の変数で、大きさを正しく渡す。取得したトークンは閉じる。
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let token = OwnedHandle::from_raw_handle(token);
+        if GetTokenInformation(
+            token.as_raw_handle(),
+            TokenStatistics,
+            (&raw mut statistics).cast(),
+            size_of::<TOKEN_STATISTICS>() as u32,
+            &mut length,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let id = statistics.AuthenticationId;
+    Ok(u64::from(id.HighPart.cast_unsigned()) << 32 | u64::from(id.LowPart))
+}
+
 /// 動いているプロセスの、PIDと親のPIDの組。
 fn snapshot() -> io::Result<Vec<(u32, u32)>> {
     let mut entry = PROCESSENTRY32W {
@@ -249,6 +277,12 @@ mod tests {
             .unwrap();
         let handle = ProcessHandle::open(child.id()).unwrap();
         (child, handle)
+    }
+
+    #[test]
+    fn logon_session_is_stable() {
+        assert_ne!(logon_session().unwrap(), 0);
+        assert_eq!(logon_session().unwrap(), logon_session().unwrap());
     }
 
     #[tokio::test]

@@ -23,6 +23,7 @@ const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(1);
+const SUPERVISE_INTERVAL: Duration = Duration::from_secs(1);
 const LOG_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,8 +43,11 @@ pub async fn serve(pipe_name: &str, paths: Paths) -> io::Result<ServeOutcome> {
     let (stop, mut stopped) = mpsc::channel(1);
     let mut maintenance = tokio::time::interval(LOG_MAINTENANCE_INTERVAL);
     maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut supervision = tokio::time::interval(SUPERVISE_INTERVAL);
+    supervision.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            _ = supervision.tick() => manager.supervise(),
             _ = maintenance.tick() => {
                 let manager = manager.clone();
                 tokio::task::spawn_blocking(move || manager.prune_logs());

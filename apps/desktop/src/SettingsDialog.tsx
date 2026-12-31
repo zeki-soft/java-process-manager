@@ -3,6 +3,7 @@ import {
   type AppOverview, type AppSettings, type BackendError, type GitConfig, type GitInfo, type SettingsPath, type SettingsView,
   appSettings, deleteAppSettings, gitLabel, inspectGit, pickAppPath, saveAppSettings, toBackendError,
 } from "./backend";
+import { type RestartForm, toAutoRestart, toRestartForm } from "./autoRestart";
 import { type HealthForm, toHealthCheck, toHealthForm } from "./healthCheck";
 
 type EnvRow = { key: number; name: string; value: string; protected: boolean; originalName?: string };
@@ -20,6 +21,7 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
   const [ports, setPorts] = useState("");
   const [env, setEnv] = useState<EnvRow[]>([]);
   const [health, setHealth] = useState<HealthForm>(() => toHealthForm(null));
+  const [restart, setRestart] = useState<RestartForm>(() => toRestartForm(null));
   const [git, setGit] = useState<GitConfig>({ repository: null, worktreePath: null, branch: null });
   const [worktrees, setWorktrees] = useState<GitInfo[]>([]);
   const [gitNotice, setGitNotice] = useState<string | null>(null);
@@ -39,6 +41,7 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
       setPorts(data?.ports?.join(", ") ?? "");
       setMode(data?.mainClass ? "class" : "jar");
       setHealth(toHealthForm(data?.healthCheck));
+      setRestart(toRestartForm(data?.autoRestart));
       setGit({
         repository: data?.git?.repository ?? null,
         worktreePath: data?.git?.worktreePath ?? null,
@@ -140,6 +143,10 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
     touch();
     setHealth((current) => ({ ...current, ...fields }));
   };
+  const changeRestart = (fields: Partial<RestartForm>) => {
+    touch();
+    setRestart((current) => ({ ...current, ...fields }));
+  };
   const updateEnv = (key: number, fields: Partial<EnvRow>) => {
     touch();
     setEnv((all) => all.map((row) => row.key === key ? { ...row, ...fields } : row));
@@ -159,9 +166,9 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
       setError({ code: "config_invalid", message: "環境変数名の空欄または重複があります。" });
       return;
     }
-    let healthCheck: AppSettings["healthCheck"];
+    let checked: Pick<AppSettings, "healthCheck" | "autoRestart">;
     try {
-      healthCheck = toHealthCheck(health);
+      checked = { healthCheck: toHealthCheck(health), autoRestart: toAutoRestart(restart) };
     } catch (error) {
       setError({ code: "config_invalid", message: toBackendError(error).message });
       return;
@@ -186,7 +193,7 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
           classpath: mode === "class" ? form.classpath : [],
           ports: portNumbers,
           git: hasGit ? trimmedGit : null,
-          healthCheck,
+          ...checked,
           env: Object.fromEntries(env.filter((row) => !row.protected).map((row) => [row.name, row.value])),
         },
         protectedEnv: Object.fromEntries(env.filter((row) => row.protected).map((row) => [
@@ -325,6 +332,24 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
                     <label>待つ時間の上限（秒）<input inputMode="numeric" value={health.timeout}
                       onChange={(e) => changeHealth({ timeout: e.target.value })} /></label>
                   </div>
+                )}
+              </div>
+            </details>
+            <details>
+              <summary>自動再起動（任意）</summary>
+              <div className="settings-fields">
+                <label className="checkbox-label"><input type="checkbox" checked={restart.enabled}
+                  onChange={(e) => changeRestart({ enabled: e.target.checked })} />異常終了したら自動で再起動する</label>
+                {restart.enabled && (
+                  <>
+                    <div className="settings-grid">
+                      <label>最大回数<input inputMode="numeric" value={restart.maxRetries}
+                        onChange={(e) => changeRestart({ maxRetries: e.target.value })} /></label>
+                      <label>最初の待ち時間（秒）<input inputMode="numeric" value={restart.delay}
+                        onChange={(e) => changeRestart({ delay: e.target.value })} /></label>
+                    </div>
+                    <small>待ち時間は1回ごとに2倍になります（上限5分）。60秒動き続けると、回数は0に戻ります。</small>
+                  </>
                 )}
               </div>
             </details>

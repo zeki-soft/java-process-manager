@@ -402,7 +402,7 @@ table {
 }
 
 .col-state {
-  width: 7rem;
+  width: 10.5rem;
 }
 
 .col-pid {
@@ -588,9 +588,27 @@ pre {
   margin-left: 0.28rem;
 }
 
-.state,
-.state + small {
+.state {
   white-space: nowrap;
+}
+
+.state ~ small {
+  display: block;
+  word-break: keep-all;
+}
+
+@media (max-width: 800px) {
+  .col-state {
+    width: 7rem;
+  }
+
+  .state ~ small {
+    word-break: normal;
+  }
+}
+
+.details .notice {
+  color: var(--text);
 }
 
 .state {
@@ -616,7 +634,8 @@ pre {
 }
 
 .state.busy::before,
-.state.starting::before {
+.state.starting::before,
+.state.waiting::before {
   background: var(--busy);
 }
 
@@ -1087,6 +1106,13 @@ dialog::backdrop {
 .settings-env-row {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) max-content max-content;
   align-items: center;
+}
+
+.settings-fields > .checkbox-label {
+  display: flex;
+  align-items: center;
+  justify-content: start;
+  gap: 0.4rem;
 }
 
 .settings-env-row .checkbox-label {

@@ -48,6 +48,17 @@ public class App {
             }
             return;
         }
+        if (mode.equals("flaky")) {
+            // 指定した回数まで落ちる。最初だけは、起動の見守りが終わってから落ちる。
+            Path runs = dir.resolve("runs.txt");
+            Files.writeString(runs, "x", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            long run = Files.size(runs);
+            if (run <= Integer.parseInt(args[1])) {
+                if (run == 1) Thread.sleep(2500);
+                System.exit(7);
+            }
+            Thread.sleep(120_000);
+        }
         if (mode.equals("web")) {
             var address = new java.net.InetSocketAddress("127.0.0.1", Integer.parseInt(args[1]));
             var server = com.sun.net.httpserver.HttpServer.create(address, 0);
@@ -143,12 +154,28 @@ impl Sandbox {
 
     /// 登録済みのアプリに、起動完了の確かめ方を加える。
     fn set_health_check(&self, id: &str, check: Value) {
+        self.configure(id, "healthCheck", check);
+    }
+
+    fn configure(&self, id: &str, key: &str, value: Value) {
         let file = self.home.join("apps.json");
         let mut document: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         let apps = document["apps"].as_array_mut().unwrap();
         let app = apps.iter_mut().find(|app| app["id"] == id).unwrap();
-        app["healthCheck"] = check;
+        app[key] = value;
         fs::write(file, document.to_string()).unwrap();
+    }
+
+    /// `flaky` が起動した回数。常駐プロセスには問い合わせない。
+    fn runs(&self) -> usize {
+        fs::read(self.work().join("runs.txt")).map_or(0, |runs| runs.len())
+    }
+
+    fn wait_restart(&self, id: &str, check: impl Fn(&Value) -> bool) -> Value {
+        wait_until(|| {
+            let status = self.json(&["status", id]);
+            check(&status["autoRestart"]).then_some(status)
+        })
     }
 
     fn set_healthy(&self) {
@@ -409,6 +436,138 @@ fn wait_fails_as_soon_as_the_app_exits() {
     assert_eq!(reply["error"]["code"], "app_start_failed");
     let message = reply["error"]["message"].as_str().unwrap();
     assert!(message.contains("停止されました"), "{message}");
+}
+
+#[test]
+fn crashed_app_is_restarted_without_any_client() {
+    let sandbox = Sandbox::new("auto-restart");
+    sandbox.register(&[("app", &["flaky", "1"])]);
+    sandbox.configure("app", "autoRestart", json!({ "delaySeconds": 1 }));
+    let first = sandbox.json(&["start", "app"]);
+    assert_eq!(first.get("autoRestart"), None, "{first}");
+    wait_until(|| (sandbox.runs() == 2).then_some(()));
+    let second = sandbox.wait_restart("app", |restart| restart["nextRetryAt"].is_null());
+    assert_eq!(second["state"], "running", "{second}");
+    assert_ne!(second["pid"], first["pid"]);
+    assert_eq!(
+        second["autoRestart"],
+        json!({ "attempt": 1, "maxRetries": 3, "nextRetryAt": null, "exhausted": false })
+    );
+
+    // 頼んだ停止では、再起動しない。
+    let stopped = sandbox.json(&["stop", "app", "--force"]);
+    assert_eq!(stopped["state"], "stopped");
+    assert_eq!(stopped.get("autoRestart"), None);
+    thread::sleep(Duration::from_millis(2500));
+    assert_eq!(sandbox.runs(), 2);
+}
+
+#[test]
+fn auto_restart_gives_up_at_the_limit_and_ignores_other_exits() {
+    let sandbox = Sandbox::new("auto-restart-limit");
+    let policy = json!({ "maxRetries": 2, "delaySeconds": 1 });
+    sandbox.register(&[("app", &["flaky", "99"]), ("other", &["crash"])]);
+    sandbox.configure("app", "autoRestart", policy.clone());
+    sandbox.configure("other", "autoRestart", policy.clone());
+    // 手動の起動の直後の失敗は、エラーを返すだけにする。
+    sandbox.error(&["start", "other"], "app_start_failed");
+    let failed = sandbox.json(&["status", "other"]);
+    assert_eq!(failed["state"], "failed");
+    assert_eq!(failed.get("autoRestart"), None, "{failed}");
+
+    sandbox.json(&["start", "app"]);
+    let waiting = sandbox.wait_restart("app", |restart| restart["attempt"] == 1);
+    assert_eq!(waiting["state"], "failed");
+    assert!(waiting["autoRestart"]["nextRetryAt"].is_string());
+    let last = sandbox.wait_restart("app", |restart| restart["exhausted"] == true);
+    assert_eq!(last["state"], "failed");
+    assert_eq!(last["exitCode"], 7);
+    assert_eq!(last["autoRestart"]["attempt"], 2);
+    assert_eq!(last["autoRestart"]["nextRetryAt"], Value::Null);
+    assert_eq!(sandbox.runs(), 3);
+    thread::sleep(Duration::from_millis(2500));
+    assert_eq!(sandbox.runs(), 3);
+
+    // 正常終了では再起動しない。
+    sandbox.register(&[("app", &["quick"])]);
+    sandbox.configure("app", "autoRestart", policy);
+    let finished = sandbox.json(&["start", "app"]);
+    assert_eq!(finished["state"], "stopped");
+    assert_eq!(finished.get("autoRestart"), None);
+}
+
+#[test]
+fn waiting_restart_can_be_cancelled() {
+    let sandbox = Sandbox::new("auto-restart-cancel");
+    sandbox.register(&[("app", &["late"]), ("other", &["late"])]);
+    for id in ["app", "other"] {
+        sandbox.configure(id, "autoRestart", json!({ "delaySeconds": 4 }));
+    }
+    sandbox.json(&["start", "other"]);
+    // 準備の前に落ちたら、再起動を待たずに知らせる。
+    sandbox.set_health_check("app", json!({ "type": "tcp", "port": free_port() }));
+    let message = sandbox.error(&["start", "app", "--wait"], "app_start_failed");
+    assert!(message.contains("自動で再起動します（1/3）"), "{message}");
+    let waiting = |restart: &Value| restart["nextRetryAt"].is_string();
+    sandbox.wait_restart("app", waiting);
+    let stopped = sandbox.json(&["stop", "app"]);
+    assert_eq!(stopped["state"], "failed");
+    assert_eq!(stopped.get("autoRestart"), None, "{stopped}");
+    // 設定をOFFにしても取りやめる。
+    sandbox.wait_restart("other", waiting);
+    sandbox.configure("other", "autoRestart", Value::Null);
+    sandbox.wait_restart("other", Value::is_null);
+    thread::sleep(Duration::from_secs(5));
+    for id in ["app", "other"] {
+        assert_eq!(sandbox.json(&["status", id])["state"], "failed");
+    }
+}
+
+#[test]
+fn waiting_restart_continues_in_the_next_daemon_but_not_after_signing_in_again() {
+    let sandbox = Sandbox::new("auto-restart-adopt");
+    sandbox.register(&[("app", &["flaky", "1"]), ("other", &["late"])]);
+    for id in ["app", "other"] {
+        sandbox.configure(id, "autoRestart", json!({ "delaySeconds": 5 }));
+        sandbox.json(&["start", id]);
+    }
+    let waiting = |restart: &Value| restart["nextRetryAt"].is_string();
+    let before = sandbox.wait_restart("app", waiting);
+    sandbox.wait_restart("other", waiting);
+    sandbox.json(&["daemon", "stop"]);
+    // 片方の予定だけを、別のサインインの間に立てたものにする。
+    let file = sandbox.home.join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert!(state["other"]["logonSession"].is_u64(), "{state}");
+    state["other"]["logonSession"] = json!(1);
+    fs::write(&file, state.to_string()).unwrap();
+
+    let after = sandbox.json(&["status", "app"]);
+    assert_eq!(after["autoRestart"], before["autoRestart"]);
+    let dropped = sandbox.json(&["status", "other"]);
+    assert_eq!(dropped["state"], "failed");
+    assert_eq!(dropped.get("autoRestart"), None, "{dropped}");
+    wait_until(|| (sandbox.runs() == 2).then_some(()));
+    assert_eq!(sandbox.json(&["status", "other"])["state"], "failed");
+}
+
+#[test]
+fn restart_that_cannot_launch_counts_and_explains_why() {
+    let sandbox = Sandbox::new("auto-restart-port");
+    let port = free_port();
+    sandbox.register(&[("app", &["flaky", "1"])]);
+    sandbox.configure("app", "ports", json!([port]));
+    sandbox.configure(
+        "app",
+        "autoRestart",
+        json!({ "maxRetries": 2, "delaySeconds": 1 }),
+    );
+    sandbox.json(&["start", "app"]);
+    let _taken = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let last = sandbox.wait_restart("app", |restart| restart["exhausted"] == true);
+    let error = last["autoRestart"]["lastError"].as_str().unwrap();
+    assert!(error.contains(&port.to_string()), "{error}");
+    assert_eq!(sandbox.runs(), 1);
 }
 
 #[test]

@@ -13,19 +13,33 @@ export function formatTime(iso: string | null): string {
   return `${isToday ? "今日" : date.format(value)} ${time.format(value)}`;
 }
 
+/** 数秒後の予定にも使えるよう、秒まで示す。 */
+export function formatClock(iso: string): string {
+  return new Date(iso).toLocaleTimeString("ja-JP");
+}
+
 const STATES = {
   running: { label: "実行中" },
   stopped: { label: "停止" },
   failed: { label: "異常終了" },
+  waiting: { label: "再起動待ち" },
   starting: { label: "起動中", note: "準備待ち" },
   ready: { label: "稼働中" },
   timedOut: { label: "準備未確認", note: "時間切れ" },
 } as const;
 
-/** 実行中なら、起動完了の確認結果まで含めた状態。`kind` は表示のクラス名に使う。 */
+/** 起動完了の確認結果や、自動再起動の予定まで含めた状態。`kind` は表示のクラス名に使う。 */
 export function appState(app: AppOverview): { kind: keyof typeof STATES; label: string; note?: string } {
-  const kind = (app.state === "running" && app.readiness) || app.state;
+  const kind = app.state === "running" ? (app.readiness ?? "running")
+    : app.autoRestart?.nextRetryAt ? "waiting" : app.state;
   return { kind, ...STATES[kind] };
+}
+
+export function restartNote(app: AppOverview): string | null {
+  if (!app.autoRestart) return null;
+  const { attempt, maxRetries, nextRetryAt, exhausted } = app.autoRestart;
+  if (exhausted) return `自動再起動に${attempt}回失敗`;
+  return `${nextRetryAt ? "" : "自動再起動 "}${attempt}/${maxRetries}回目`;
 }
 
 export function formatPorts(ports: number[] | null): string {

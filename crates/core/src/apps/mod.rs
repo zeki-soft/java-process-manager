@@ -4,12 +4,14 @@ mod config;
 mod labels;
 mod output;
 mod readiness;
+mod restart;
 mod secret;
 pub mod settings;
 mod state;
 
 pub use config::is_valid_id;
 pub use readiness::{HealthCheck, Readiness};
+pub use restart::{AutoRestart, AutoRestartStatus};
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -99,6 +101,9 @@ pub struct AppStatus {
     pub exited_at: Option<DateTime<Utc>>,
     /// 一度も起動していなければ `None`。
     pub stop_reason: Option<StopReason>,
+    /// 自動再起動の進み具合。関わっていなければ `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_restart: Option<AutoRestartStatus>,
     pub stdout_log: String,
     pub stderr_log: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,13 +168,15 @@ pub struct AppOverview {
 
 /// アプリの管理。常駐プロセスに1つだけ置く。
 ///
-/// 終了の監視はせず、問い合わせのたびにハンドルで確かめる。ハンドルを持つ限り、
+/// 終了は、問い合わせのたびと `supervise` でハンドルを見て確かめる。ハンドルを持つ限り、
 /// 終了した後でも終了コードを読める。
 pub struct Manager {
     paths: Paths,
     inner: Mutex<Inner>,
     /// アプリごとに、起動・停止・再起動を1つずつ行うための鍵。
     operations: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// 今のサインイン。調べられなければ `None`。
+    logon_session: Option<u64>,
 }
 
 #[derive(Default)]
@@ -191,7 +198,19 @@ impl Manager {
             labels: labels::load(&paths.process_names_file())?,
             ..Default::default()
         };
+        let logon_session = crate::process::logon_session().ok();
         for (id, record) in &mut inner.records {
+            // サインアウトやPCの再起動で落ちたアプリを、次のサインインで起動しない。
+            if let Record::Exited {
+                auto_restart,
+                logon_session: planned,
+                ..
+            } = record
+                && (planned.is_none() || *planned != logon_session)
+                && auto_restart.as_ref().is_some_and(|plan| plan.is_waiting())
+            {
+                *auto_restart = None;
+            }
             let Record::Running {
                 name,
                 pid,
@@ -222,6 +241,8 @@ impl Manager {
                         exited_at: None,
                         reason: StopReason::Unknown,
                         log_run: log_run.take(),
+                        auto_restart: None,
+                        logon_session: None,
                     }
                 }
             }
@@ -230,6 +251,7 @@ impl Manager {
             paths,
             inner: Mutex::new(inner),
             operations: Mutex::default(),
+            logon_session,
         };
         drop(manager.refreshed());
         Ok(manager)
@@ -350,6 +372,100 @@ impl Manager {
             })
     }
 
+    /// 終了したアプリを確かめ、時刻が来た自動再起動を始める。定期的に呼ぶ。
+    pub(crate) fn supervise(self: &Arc<Self>) {
+        for id in self.due_restarts() {
+            // ほかの操作の途中なら、次の機会に見直す。
+            let Ok(guard) = self.operation(&id).try_lock_owned() else {
+                continue;
+            };
+            let manager = self.clone();
+            tokio::spawn(async move {
+                let _guard = guard;
+                manager.retry(&id).await;
+            });
+        }
+    }
+
+    /// 立ち直ったアプリの回数を戻し、不要になった予定を消してから、起動するものを返す。
+    fn due_restarts(&self) -> Vec<String> {
+        let mut guard = self.refreshed();
+        let Inner {
+            records, readiness, ..
+        } = &mut *guard;
+        let now = Utc::now();
+        let mut due = Vec::new();
+        let mut changed = false;
+        for (id, record) in records.iter_mut() {
+            match record {
+                Record::Running {
+                    created,
+                    auto_restart: auto_restart @ Some(_),
+                    ..
+                } => {
+                    let ready = readiness
+                        .get(id)
+                        .is_none_or(|receiver| *receiver.borrow() == Readiness::Ready);
+                    if ready && ran_for(*created, now).is_some_and(|ran| ran >= restart::STABLE) {
+                        *auto_restart = None;
+                        changed = true;
+                    }
+                }
+                Record::Exited { auto_restart, .. } => {
+                    let Some(at) = auto_restart.as_ref().and_then(|plan| plan.next_retry_at) else {
+                        continue;
+                    };
+                    let wanted = match config::find(&self.paths.apps_file(), id) {
+                        Ok(config) => config.auto_restart.is_some(),
+                        // 編集の途中などで読めないだけなら、予定は残す。
+                        Err(error) => error.code != "app_not_found",
+                    };
+                    if !wanted {
+                        *auto_restart = None;
+                        changed = true;
+                    } else if at <= now {
+                        due.push(id.clone());
+                    }
+                }
+                Record::Running { .. } => {}
+            }
+        }
+        if changed {
+            let _ = state::save(&self.paths.state_file(), records);
+        }
+        due
+    }
+
+    /// 予定していた再起動を行う。アプリの操作の鍵を取ってから呼ぶ。
+    async fn retry(&self, id: &str) {
+        let Some(plan) = self.lock().waiting_restart(id).cloned() else {
+            return;
+        };
+        let Err(error) = self.launch(id, false, Some(plan.clone())).await else {
+            return;
+        };
+        let policy = config::find(&self.paths.apps_file(), id)
+            .ok()
+            .and_then(|config| config.auto_restart)
+            .unwrap_or(AutoRestart {
+                max_retries: plan.max_retries,
+                ..AutoRestart::default()
+            });
+        let mut guard = self.refreshed();
+        let inner = &mut *guard;
+        // 起動してから落ちたのなら次の予定は立て終わっており、取りやめたのなら予定はない。
+        if inner.waiting_restart(id) != Some(&plan) {
+            return;
+        }
+        if let Some(Record::Exited { auto_restart, .. }) = inner.records.get_mut(id) {
+            *auto_restart = Some(AutoRestartStatus {
+                last_error: Some(error.message),
+                ..policy.after(plan.attempt, Utc::now())
+            });
+            let _ = state::save(&self.paths.state_file(), &inner.records);
+        }
+    }
+
     pub(crate) fn prune_logs(&self) {
         logs::prune(&self.paths);
     }
@@ -357,7 +473,7 @@ impl Manager {
     pub async fn start(&self, id: &str, allow_port_conflict: bool) -> Result<AppStatus, AppError> {
         let operation = self.operation(id);
         let _guard = operation.lock().await;
-        self.launch(id, allow_port_conflict).await
+        self.launch(id, allow_port_conflict, None).await
     }
 
     pub async fn stop(&self, id: &str, force: bool) -> Result<AppStatus, AppError> {
@@ -385,7 +501,7 @@ impl Manager {
             self.check_port_conflicts(&config, own_pid).await?;
         }
         self.ask_to_exit(id).await?;
-        self.launch(id, allow_port_conflict).await
+        self.launch(id, allow_port_conflict, None).await
     }
 
     /// 実行中のJavaプロセスに、管理対象かどうかを付けて返す。
@@ -732,7 +848,14 @@ impl Manager {
         }
     }
 
-    async fn launch(&self, id: &str, allow_port_conflict: bool) -> Result<AppStatus, AppError> {
+    /// `retry` は、自動再起動で起動するときの予定。
+    async fn launch(
+        &self,
+        id: &str,
+        allow_port_conflict: bool,
+        retry: Option<AutoRestartStatus>,
+    ) -> Result<AppStatus, AppError> {
+        let manual = retry.is_none();
         if let Some(process) = self.refreshed().handles.get(id) {
             return Err(AppError::new(
                 "already_running",
@@ -780,6 +903,7 @@ impl Manager {
                 working_directory: Some(working_directory),
                 git: git_info,
                 health_check: config.health_check.clone(),
+                auto_restart: retry.map(AutoRestartStatus::started),
             };
             self.remember(id, record, config.health_check, &process)
         });
@@ -792,6 +916,10 @@ impl Manager {
         let _ = process.wait(STARTUP_WINDOW).await;
         let status = self.status(id)?;
         if status.state == AppState::Failed {
+            if manual {
+                // 見守りの終わり際に落ちても、エラーを返しながら再起動はしない。
+                self.lock().cancel_restart(id, &self.paths);
+            }
             let _ = capture.worker.wait(Duration::from_secs(1)).await;
             let code = status.exit_code.unwrap_or_default();
             let mut message = format!("すぐに終了しました（終了コード {}）", code.cast_signed());
@@ -814,6 +942,17 @@ impl Manager {
         process: &Arc<ProcessHandle>,
     ) -> io::Result<()> {
         let mut inner = self.lock();
+        let retry = matches!(
+            &record,
+            Record::Running {
+                auto_restart: Some(_),
+                ..
+            }
+        );
+        if retry && inner.waiting_restart(id).is_none() {
+            // 起動の準備をしている間に、強制停止などで取りやめになった。
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let previous = inner.records.insert(id.to_owned(), record);
         if let Err(e) = state::save(&self.paths.state_file(), &inner.records) {
             match previous {
@@ -875,10 +1014,14 @@ impl Manager {
         }
     }
 
-    /// 停止を頼んだことを記録し、対象のハンドルを返す。動いていなければ `None`。
+    /// 停止を頼んだことを記録し、対象のハンドルを返す。動いていなければ、自動再起動の
+    /// 予定を取りやめて `None` を返す。
     fn begin_stop(&self, id: &str, reason: StopReason) -> Option<Arc<ProcessHandle>> {
         let mut inner = self.refreshed();
-        let process = inner.handles.get(id)?.clone();
+        let Some(process) = inner.handles.get(id).cloned() else {
+            inner.cancel_restart(id, &self.paths);
+            return None;
+        };
         if let Some(Record::Running { stop_requested, .. }) = inner.records.get_mut(id) {
             *stop_requested = Some(reason);
         }
@@ -899,17 +1042,31 @@ impl Manager {
             if let Some(record) = inner.records.get_mut(id)
                 && let Record::Running {
                     name,
+                    created,
                     stop_requested,
                     log_run,
+                    auto_restart,
                     ..
                 } = record
             {
+                let reason = stop_requested.unwrap_or(StopReason::Exited);
+                // 手動の起動の直後の失敗は、起動を頼んだ側にエラーとして返す。
+                let early = auto_restart.is_none()
+                    && exit
+                        .at
+                        .and_then(|at| ran_for(*created, at))
+                        .is_some_and(|ran| ran < STARTUP_WINDOW);
+                let auto_restart = (reason == StopReason::Exited && exit.code != 0 && !early)
+                    .then(|| self.plan_restart(id, auto_restart.as_ref()))
+                    .flatten();
                 *record = Record::Exited {
                     name: std::mem::take(name),
                     exit_code: Some(exit.code),
                     exited_at: exit.at,
-                    reason: stop_requested.unwrap_or(StopReason::Exited),
+                    reason,
                     log_run: log_run.take(),
+                    auto_restart,
+                    logon_session: self.logon_session,
                 };
             }
             false
@@ -922,6 +1079,17 @@ impl Manager {
         }
         inner.prune_labels(&self.paths);
         guard
+    }
+
+    /// 落ちたアプリの次の再起動を決める。設定がなければ `None`。
+    fn plan_restart(
+        &self,
+        id: &str,
+        previous: Option<&AutoRestartStatus>,
+    ) -> Option<AutoRestartStatus> {
+        let config = config::find(&self.paths.apps_file(), id).ok()?;
+        let done = previous.map_or(0, |previous| previous.attempt);
+        Some(config.auto_restart?.after(done, Utc::now()))
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -949,6 +1117,7 @@ impl Manager {
             exit_code: None,
             exited_at: None,
             stop_reason: None,
+            auto_restart: None,
             stdout_log: stdout.to_string_lossy().into_owned(),
             stderr_log: stderr.to_string_lossy().into_owned(),
             working_directory: None,
@@ -971,6 +1140,7 @@ impl Manager {
                 created,
                 working_directory,
                 git,
+                auto_restart,
                 ..
             } => {
                 let wd_path = working_directory.as_deref().map(Path::new);
@@ -987,6 +1157,7 @@ impl Manager {
                     started_at: crate::process::to_datetime(created),
                     working_directory,
                     git: live_git,
+                    auto_restart,
                     orphaned_worktree,
                     ..blank
                 }
@@ -996,6 +1167,7 @@ impl Manager {
                 exit_code,
                 exited_at,
                 reason,
+                auto_restart,
                 ..
             } => AppStatus {
                 name,
@@ -1006,6 +1178,7 @@ impl Manager {
                 exit_code,
                 exited_at,
                 stop_reason: Some(reason),
+                auto_restart,
                 ..blank
             },
         }
@@ -1018,6 +1191,25 @@ impl Inner {
             .iter()
             .find(|(_, process)| process.pid == pid)
             .map(|(id, _)| id.clone())
+    }
+
+    /// 時刻を待っている自動再起動の予定。
+    fn waiting_restart(&self, id: &str) -> Option<&AutoRestartStatus> {
+        match self.records.get(id)? {
+            Record::Exited { auto_restart, .. } => {
+                auto_restart.as_ref().filter(|plan| plan.is_waiting())
+            }
+            Record::Running { .. } => None,
+        }
+    }
+
+    /// 止まっているアプリの、自動再起動の予定や記録を消す。
+    fn cancel_restart(&mut self, id: &str, paths: &Paths) {
+        if let Some(Record::Exited { auto_restart, .. }) = self.records.get_mut(id)
+            && auto_restart.take().is_some()
+        {
+            let _ = state::save(&paths.state_file(), &self.records);
+        }
     }
 
     fn readiness_of(&self, id: &str) -> Option<Readiness> {
@@ -1044,6 +1236,12 @@ impl Inner {
             let _ = labels::save(&paths.process_names_file(), &self.labels);
         }
     }
+}
+
+/// `created`（Windowsの起動時刻）から `until` までの長さ。
+fn ran_for(created: u64, until: DateTime<Utc>) -> Option<Duration> {
+    let started = crate::process::to_datetime(created)?;
+    (until - started).to_std().ok()
 }
 
 fn inspect_running_java(pid: u32) -> Result<Option<u64>, AppError> {
@@ -1128,5 +1326,104 @@ async fn send_ctrl_c(pid: u32) -> io::Result<()> {
             helper.terminate()?;
             Err(io::ErrorKind::TimedOut.into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "app";
+
+    fn manager(folder: &tempfile::TempDir) -> Manager {
+        let paths = Paths::in_folder(folder.path());
+        std::fs::write(
+            paths.apps_file(),
+            r#"{"apps":[{"id":"app","workingDirectory":"C:\\","autoRestart":{}}]}"#,
+        )
+        .unwrap();
+        Manager::load(paths).unwrap()
+    }
+
+    fn this_process() -> Arc<ProcessHandle> {
+        Arc::new(ProcessHandle::open(std::process::id()).unwrap())
+    }
+
+    fn running(process: &ProcessHandle, age: Duration) -> Record {
+        let created = process.created().unwrap();
+        let now = (Utc::now() - process.started_at().unwrap())
+            .to_std()
+            .unwrap();
+        // 100ナノ秒単位で、起動時刻をずらす。
+        let shift = (age.as_nanos() as i128 - now.as_nanos() as i128) / 100;
+        Record::Running {
+            name: ID.to_owned(),
+            pid: process.pid,
+            created: u64::try_from(i128::from(created) - shift).unwrap(),
+            stop_requested: None,
+            log_run: None,
+            working_directory: None,
+            git: None,
+            health_check: None,
+            auto_restart: Some(AutoRestart::default().after(0, Utc::now()).started()),
+        }
+    }
+
+    fn waiting() -> Record {
+        Record::Exited {
+            name: ID.to_owned(),
+            exit_code: Some(1),
+            exited_at: None,
+            reason: StopReason::Exited,
+            log_run: None,
+            auto_restart: Some(AutoRestart::default().after(0, Utc::now())),
+            logon_session: None,
+        }
+    }
+
+    #[test]
+    fn restart_cancelled_while_launching_is_not_recorded() {
+        let folder = tempfile::tempdir().unwrap();
+        let manager = manager(&folder);
+        let process = this_process();
+        let launched = || manager.remember(ID, running(&process, Duration::ZERO), None, &process);
+
+        manager.lock().records.insert(ID.to_owned(), waiting());
+        // 強制停止は操作の鍵を取らないので、起動の準備中にも割り込む。
+        assert!(manager.begin_stop(ID, StopReason::Forced).is_none());
+        assert_eq!(launched().unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert!(manager.lock().handles.is_empty());
+
+        manager.lock().records.insert(ID.to_owned(), waiting());
+        launched().unwrap();
+        assert!(manager.lock().handles.contains_key(ID));
+    }
+
+    #[test]
+    fn counter_resets_only_after_running_stably() {
+        let folder = tempfile::tempdir().unwrap();
+        let manager = manager(&folder);
+        let process = this_process();
+        let counting = |age: Duration| {
+            let mut inner = manager.lock();
+            inner.records.insert(ID.to_owned(), running(&process, age));
+            inner.handles.insert(ID.to_owned(), process.clone());
+            drop(inner);
+            assert!(manager.due_restarts().is_empty());
+            manager
+                .describe(ID, &manager.lock().records[ID])
+                .auto_restart
+                .is_some()
+        };
+        let second = Duration::from_secs(1);
+        assert!(counting(restart::STABLE - second * 5));
+        assert!(!counting(restart::STABLE + second));
+
+        // 準備ができていないうちは、長く動いていても立ち直ったとみなさない。
+        let (sender, receiver) = watch::channel(Readiness::TimedOut);
+        manager.lock().readiness.insert(ID.to_owned(), receiver);
+        assert!(counting(restart::STABLE * 2));
+        sender.send_replace(Readiness::Ready);
+        assert!(!counting(restart::STABLE * 2));
     }
 }
