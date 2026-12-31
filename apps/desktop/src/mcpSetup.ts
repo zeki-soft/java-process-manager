@@ -1,5 +1,5 @@
 /** 設定を入れる先。 */
-export type McpClient = "claude" | "claudeJson" | "codex";
+export type McpClient = "claude" | "claudeJson" | "codex" | "antigravity" | "antigravityJson";
 
 export type McpOptions = {
   readOnly: boolean;
@@ -22,6 +22,10 @@ export function mcpSnippet(client: McpClient, path: string, { readOnly, apps }: 
       return `claude mcp add --scope user ${NAME} -- ${quote(path)} ${args.join(" ")}`;
     case "claudeJson":
       return JSON.stringify({ mcpServers: { [NAME]: { type: "stdio", command: path, args } } }, null, 2);
+    case "antigravity":
+      return `agy mcp add ${NAME} -- ${quote(path)} ${args.join(" ")}`;
+    case "antigravityJson":
+      return JSON.stringify({ mcpServers: { [NAME]: { command: path, args } } }, null, 2);
     case "codex":
       // TOMLの文字列は、JSONと同じ書き方でよい。
       return `[mcp_servers.${NAME}]\ncommand = ${JSON.stringify(path)}\nargs = [${args.map((arg) => JSON.stringify(arg)).join(", ")}]`;

@@ -18,6 +18,16 @@ const CLIENTS: { id: McpClient; label: string; guide: string }[] = [
     label: "Codex (config.toml)",
     guide: "%USERPROFILE%\\.codex\\config.toml に追加します。",
   },
+  {
+    id: "antigravity",
+    label: "Antigravity CLI",
+    guide: "PowerShellかコマンドプロンプトで実行します。どのフォルダでも使えます。入れ直すときも、同じように実行してください。",
+  },
+  {
+    id: "antigravityJson",
+    label: "Antigravity (mcp_config.json)",
+    guide: "%USERPROFILE%\\.gemini\\config\\mcp_config.json に書きます。IDEでは、エージェント画面の「…」→ MCP Servers → Manage MCP Servers → View raw config で開けます。ほかのサーバーがあるときは、mcpServers の中に足してください。",
+  },
 ];
 
 type Props = {
@@ -66,7 +76,7 @@ export function McpDialog({ apps, onClose }: Props) {
         <button type="button" onClick={() => dialog.current?.close()}>閉じる</button>
       </header>
       <div className="dialog-body">
-        <p>Claude CodeやCodexから、このツールのアプリを調べたり操作したりするための設定です。</p>
+        <p>Claude Code、Codex、Antigravityから、このツールのアプリを調べたり操作したりするための設定です。</p>
         <div className="mcp-option">
           <span>できること</span>
           <div className="segmented" role="group" aria-label="できること">
