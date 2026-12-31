@@ -615,6 +615,45 @@ fn mcp_enforces_read_only_and_allow_list_access_control() {
     mcp.close();
 }
 
+/// 許可していないアプリのことは、警告やエラーの文からも分からないようにする。
+#[test]
+fn mcp_allow_list_hides_other_apps_in_warnings_and_errors() {
+    let sandbox = Sandbox::new("hidden");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let file = sandbox.home.join("apps.json");
+    let mut config: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    config["apps"][0]["ports"] = json!([port]);
+    config["apps"][1]["ports"] = json!([port]);
+    config["apps"][1]["id"] = json!("private-app");
+    fs::write(&file, config.to_string()).unwrap();
+    // このプロセスが使用中なので、PIDも警告に出る。
+    let pid = format!("PID {}", std::process::id());
+
+    let mut open = sandbox.spawn_mcp(&[], None);
+    let listed = open
+        .call_tool(1, "list_java_processes", json!({}))
+        .to_string();
+    assert!(listed.contains("private-app") && listed.contains(&pid));
+    open.close();
+
+    let mut mcp = sandbox.spawn_mcp(&["--allow-app", "app"], None);
+    let listed = mcp.call_tool(1, "list_java_processes", json!({}));
+    let app = &listed["structuredContent"]["data"]["apps"][0];
+    assert_eq!(app["portWarnings"].as_array().unwrap().len(), 1, "{app}");
+    let started = mcp.call_tool(2, "start_java_application", json!({ "appId": "app" }));
+    let missing = mcp.call_tool(3, "get_java_process_status", json!({ "appId": "APP" }));
+    let code = |result: &Value| result["structuredContent"]["error"]["code"].clone();
+    assert_eq!(code(&started), "port_conflict");
+    assert_eq!(code(&missing), "app_not_found");
+    for result in [listed, started, missing] {
+        let text = result.to_string();
+        assert!(!text.contains("private-app"), "{text}");
+        assert!(!text.contains(&pid), "{text}");
+    }
+    mcp.close();
+}
+
 #[test]
 fn mcp_sets_updates_clears_and_prunes_custom_process_names() {
     let sandbox = Sandbox::new("process-name");
