@@ -2,6 +2,7 @@ use java_manager_core::{
     apps::settings::{DeleteResult, SaveResult, SaveSettings, SettingsView},
     client::Client,
     git::GitInspection,
+    jdk::{self, Jdk},
 };
 use serde::Deserialize;
 use tauri::AppHandle;
@@ -32,6 +33,17 @@ pub async fn delete_app_settings(
 #[tauri::command]
 pub async fn inspect_git(path: String) -> Result<GitInspection, CommandError> {
     Ok(Client::for_current_user()?.inspect_git(path).await?)
+}
+
+/// PCに入っているJDKとJRE。
+#[tauri::command]
+pub async fn installed_jdks() -> Result<Vec<Jdk>, CommandError> {
+    tauri::async_runtime::spawn_blocking(jdk::installed)
+        .await
+        .map_err(|error| CommandError {
+            code: "jdk_search".to_owned(),
+            message: error.to_string(),
+        })
 }
 
 #[derive(Deserialize)]

@@ -233,6 +233,7 @@ fn main() {
             settings_commands::delete_app_settings,
             settings_commands::pick_app_path,
             settings_commands::inspect_git,
+            settings_commands::installed_jdks,
             autostart_status,
             set_autostart,
             updater::check_update,

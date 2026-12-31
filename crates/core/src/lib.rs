@@ -5,6 +5,7 @@ pub mod batch;
 pub mod client;
 pub mod git;
 pub mod java;
+pub mod jdk;
 pub mod launch;
 pub mod logs;
 pub mod paths;

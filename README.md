@@ -331,6 +331,8 @@ claude mcp add --scope user java-process-manager -- "C:\path\to\java-manager.exe
 
 Gitリポジトリ内の作業フォルダを指定すると、リポジトリ名・ワークツリーパス・ブランチを自動で検出し、一覧やCLIに表示します。同じリポジトリの複数ワークツリーを別々のアプリID・ポートで登録して独立に起動・停止できます。Gitを使っていないフォルダのアプリもそのまま動作します。稼働中のアプリのワークツリーが削除された場合は「削除済みワークツリー」の残存プロセスとして警告を表示し、そのまま停止できます。
 
+JDKは、PCで見つかったものから選べます。`JAVA_HOME`、`PATH`、`Program Files` などにある主なJDK（Oracle、Eclipse Adoptium、Microsoft、Amazon Corretto、Zulu、BellSoft、Semeru、Red Hat）と、IntelliJ・Gradle・Scoopが入れたものを探します。一覧にないときは、フォルダを直接指定してください。フォルダ名に細かい版が入るJDKは、更新するとフォルダが変わり、選び直しが必要になることがあります。
+
 「引数・環境変数・ポート」で、使用を予定しているTCPポートを登録できます。保存前および一覧で他の登録や実際の待ち受けとの重複を表示します。起動時（`start` / `restart`）に他プロセスが予定ポートを使用中の場合は `port_conflict` で起動を止め、管理画面の「警告を無視して起動」やCLIの `--allow-port-conflict` で続行できます。
 
 設定の保存先は `%APPDATA%\java-manager\apps.json` です。手編集には [JSON Schema](schemas/apps.schema.json) を使えます。編集中に他の変更が保存された場合は、画面から設定を読み直してください。
