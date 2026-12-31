@@ -117,6 +117,8 @@ impl Sandbox {
         });
         let id = format!("{}-{name}", std::process::id());
         let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("apps {id}"));
+        // PIDは使い回されるので、前に同じPIDで動いたテストの残りを消す。
+        let _ = fs::remove_dir_all(&home);
         fs::create_dir_all(home.join("work")).unwrap();
         fs::write(home.join("work/App.java"), APP).unwrap();
         Self {

@@ -44,6 +44,8 @@ impl Sandbox {
         let id = format!("{}-{name}", std::process::id());
         let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("mcp-{id}"));
         let work = home.join("work");
+        // PIDは使い回されるので、前に同じPIDで動いたテストの残りを消す。
+        let _ = fs::remove_dir_all(&home);
         fs::create_dir_all(&work).unwrap();
         fs::write(work.join("McpApp.java"), APP).unwrap();
         let status = Command::new(jdk().join("bin/javac"))
