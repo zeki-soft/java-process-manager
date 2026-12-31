@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { AppTable } from "./AppTable";
+import { groupsOf } from "./Batch";
 import {
   type AppOverview,
   type UpdateCheckResult,
@@ -317,7 +318,7 @@ export default function App() {
       )}
 
       {logApp && <LogDialog app={logApp} onClose={() => setLogApp(null)} />}
-      {settings && <SettingsDialog app={settings.app} onClose={() => setSettings(null)} onSaved={() => {
+      {settings && <SettingsDialog app={settings.app} groups={groupsOf(apps)} onClose={() => setSettings(null)} onSaved={() => {
         setSettings(null);
         void refresh();
       }} />}

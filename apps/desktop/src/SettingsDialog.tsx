@@ -8,7 +8,9 @@ import { type HealthForm, toHealthCheck, toHealthForm } from "./healthCheck";
 
 type EnvRow = { key: number; name: string; value: string; protected: boolean; originalName?: string };
 
-export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | null; onClose: () => void; onSaved: () => void }) {
+type Props = { app: AppOverview | null; groups: string[]; onClose: () => void; onSaved: () => void };
+
+export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
   const [duplicating, setDuplicating] = useState(false);
   const id = duplicating ? null : (app?.id ?? null);
   const sourceId = app?.id ?? null;
@@ -187,6 +189,7 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
         config: {
           ...form,
           name: form.name || null,
+          group: form.group?.trim() || null,
           jdk: form.jdk || null,
           jar: mode === "jar" ? form.jar : null,
           mainClass: mode === "class" ? form.mainClass : null,
@@ -251,6 +254,9 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
               <label>アプリID<input value={form.id} required readOnly={id !== null} maxLength={64}
                 onChange={(e) => change({ id: e.target.value })} /></label>
             </div>
+            <label>グループ<input value={form.group ?? ""} list="app-groups" maxLength={40} placeholder="なし"
+              onChange={(e) => change({ group: e.target.value })} /></label>
+            <datalist id="app-groups">{groups.map((group) => <option key={group} value={group} />)}</datalist>
             <PathField label="JDKのフォルダ" value={form.jdk ?? ""} placeholder="JAVA_HOME または PATH" onChange={(jdk) => change({ jdk })} browse={() => void choose("jdk")} />
             <PathField label="作業フォルダ" value={form.workingDirectory} required onChange={(workingDirectory) => change({ workingDirectory })} browse={() => void choose("workingDirectory")} />
             <label>起動方法<select value={mode} onChange={(e) => { touch(); setMode(e.target.value === "jar" ? "jar" : "class"); }}>

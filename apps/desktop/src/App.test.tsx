@@ -299,6 +299,134 @@ test("自動再起動を設定し、誤りがあれば保存しない", async ()
   expect(saved()).toBeNull();
 });
 
+/** 一覧の見出しとアプリを、表示の順に並べる。 */
+const listing = () =>
+  [...document.querySelectorAll(".app-table tbody")].map(
+    (body) => body.querySelector(".group-name, .app-name")?.textContent,
+  );
+const groupRow = (name: string) =>
+  [...document.querySelectorAll(".group-name")].find((item) => item.textContent === name)?.closest("tbody") as HTMLElement;
+const setGroups = () => {
+  data = { ...data, apps: [
+    app("admin"),
+    app("api", { ...running, group: "backend" }),
+    app("web", { group: "front" }),
+    app("batch", { group: "backend" }),
+  ] };
+};
+const batchResult = (operation: string, group: string | null, results: object[]) => {
+  const count = (outcome: string) => results.filter((item) => "outcome" in item && item.outcome === outcome).length;
+  return { operation, group, succeeded: count("succeeded"), skipped: count("skipped"), failed: count("failed"), results };
+};
+
+test("グループごとにまとめて表示し、グループと状態で絞り込む", async () => {
+  await open();
+  expect(listing()).toEqual(["apiアプリ", "batchアプリ", "adminアプリ"]);
+  expect(screen.queryByLabelText("グループで絞り込み")).toBeNull();
+
+  setGroups();
+  await advance(2000);
+  expect(listing()).toEqual(["backend", "apiアプリ", "batchアプリ", "front", "webアプリ", "グループなし", "adminアプリ"]);
+  expect(within(groupRow("backend")).getByText("実行中 1/2")).toBeTruthy();
+  expect(within(groupRow("グループなし")).queryByRole("button")).toBeNull();
+
+  await click(screen.getByRole("button", { name: "停止 3" }));
+  expect(listing()).toEqual(["backend", "batchアプリ", "front", "webアプリ", "グループなし", "adminアプリ"]);
+  fireEvent.change(screen.getByLabelText("グループで絞り込み"), { target: { value: "group:backend" } });
+  expect(listing()).toEqual(["backend", "batchアプリ"]);
+  await click(screen.getByRole("button", { name: "すべて 2" }));
+  expect(listing()).toEqual(["backend", "apiアプリ", "batchアプリ"]);
+
+  // 選んだグループがなくなったら、すべてを表示する。
+  data = { ...data, apps: [app("admin")] };
+  await advance(2000);
+  expect(listing()).toEqual(["adminアプリ"]);
+});
+
+test("グループをまとめて起動し、失敗の理由を該当するアプリに示す", async () => {
+  setGroups();
+  data.apps.push(app("jobs", { group: "backend" }));
+  let finish = () => {};
+  handlers.batch_apps = () => new Promise((resolve) => {
+    finish = () => resolve(batchResult("start", "backend", [
+      { id: "api", name: "apiアプリ", outcome: "skipped" },
+      { id: "batch", name: "batchアプリ", outcome: "failed", error: { code: "port_conflict", message: "TCPポート 8080 は使用中です" } },
+      { id: "jobs", name: "jobsアプリ", outcome: "succeeded" },
+    ]));
+  });
+  await open();
+  await click(screen.getByRole("button", { name: "backendを起動" }));
+  expect(calls("batch_apps")[0][1]).toEqual({ operation: "start", group: "backend" });
+  expect(within(row("batchアプリ")).getByText("起動中…")).toBeTruthy();
+  expect(within(row("apiアプリ")).queryByText("起動中…")).toBeNull();
+  expect(within(row("webアプリ")).queryByText("起動中…")).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "backendを停止" }).disabled).toBe(true);
+
+  finish();
+  await advance(0);
+  expect(screen.getByText(/backendの起動: 成功1、対象外1、失敗1（batchアプリ）/)).toBeTruthy();
+  expect(within(row("batchアプリ")).getByText("TCPポート 8080 は使用中です")).toBeTruthy();
+  await click(button(row("batchアプリ"), "警告を無視して起動"));
+  expect(calls("start_app")[0][1]).toEqual({ id: "batch", allowPortConflict: true });
+  await click(screen.getByRole("button", { name: "結果を閉じる" }));
+  expect(screen.queryByText(/backendの起動/)).toBeNull();
+});
+
+test("全体の停止と再起動は、確認してから行う", async () => {
+  setGroups();
+  handlers.batch_apps = ({ operation }) => batchResult(String(operation), null, []);
+  await open();
+  for (const [label, operation] of [["停止", "stop"], ["再起動", "restart"]]) {
+    await click(screen.getByRole("button", { name: `すべて${label}…` }));
+    const dialog = screen.getByRole("dialog", { name: new RegExp(`すべて${label}しますか`) });
+    expect(within(dialog).getByText("apiアプリ")).toBeTruthy();
+    expect(within(dialog).queryByText("webアプリ")).toBeNull();
+    const before = calls("batch_apps").length;
+    await click(button(dialog, "キャンセル"));
+    expect(calls("batch_apps").length).toBe(before);
+    await click(screen.getByRole("button", { name: `すべて${label}…` }));
+    await click(button(screen.getByRole("dialog"), `すべて${label}`));
+    expect(calls("batch_apps").at(-1)?.[1]).toEqual({ operation, group: null });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  }
+
+  handlers.batch_apps = () => { throw { code: "timeout", message: "応答がありません" }; };
+  await click(screen.getByRole("button", { name: "すべて起動" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText(/全体の起動: 応答がありません/)).toBeTruthy();
+});
+
+test("自動再起動を待つアプリも、一括の停止の対象にする", async () => {
+  data.apps = [app("api", {
+    state: "failed", exitCode: 7, stopReason: "exited", exitedAt: "2026-12-28T02:59:58Z", group: "backend",
+    autoRestart: { attempt: 1, maxRetries: 3, nextRetryAt: "2026-12-28T03:01:00Z", exhausted: false },
+  })];
+  await open();
+  const enabled = (name: string) => !screen.getByRole<HTMLButtonElement>("button", { name }).disabled;
+  expect(enabled("backendを停止")).toBe(true);
+  expect(enabled("backendを起動")).toBe(true);
+  expect(enabled("backendを再起動")).toBe(false);
+  expect(enabled("すべて再起動…")).toBe(false);
+});
+
+test("設定でグループを入力し、今あるグループを候補に出す", async () => {
+  setGroups();
+  handlers.app_settings = () => ({ revision: "known", config: { ...formData, group: "backend" }, protectedEnv: [], configError: null });
+  handlers.save_app_settings = () => ({ saved: true, warnings: [] });
+  await open();
+  const saved = () => (calls("save_app_settings").at(-1)?.[1] as { draft: { config: AppSettings } }).draft.config.group;
+  for (const [value, expected] of [[" front ", "front"], ["  ", null]]) {
+    await click(button(row("apiアプリ"), "設定"));
+    const dialog = screen.getByRole("dialog");
+    const input = within(dialog).getByLabelText<HTMLInputElement>("グループ");
+    expect(input.value).toBe("backend");
+    expect([...(input.list?.options ?? [])].map((option) => option.value)).toEqual(["backend", "front"]);
+    fireEvent.change(input, { target: { value } });
+    await click(button(dialog, "保存"));
+    expect(saved()).toBe(expected);
+  }
+});
+
 test("状態で絞り込む", async () => {
   await open();
   await click(screen.getByRole("button", { name: "異常終了 1" }));

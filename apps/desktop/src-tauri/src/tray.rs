@@ -10,6 +10,7 @@ use std::{
 
 use java_manager_core::{
     apps::{AppState, AutoRestartStatus, Overview, Readiness},
+    batch::{BatchResult, Operation, Options, Outcome, Target},
     client::{Client, ClientError},
     paths::Paths,
 };
@@ -44,52 +45,72 @@ impl Shared {
     pub(crate) fn clear_error(&self, id: &str) {
         self.errors.lock().unwrap().remove(id);
     }
+
+    pub(crate) fn clear_batch_errors(&self, result: &BatchResult) {
+        let mut errors = self.errors.lock().unwrap();
+        for app in &result.results {
+            if app.outcome != Outcome::Skipped {
+                errors.remove(&app.id);
+            }
+        }
+    }
+
+    /// 管理画面で示せるように、アプリごとの失敗の理由を残す。
+    fn record_batch(&self, result: &BatchResult) {
+        self.clear_batch_errors(result);
+        let mut errors = self.errors.lock().unwrap();
+        for app in &result.results {
+            if let Some(error) = &app.error {
+                let error = CommandError {
+                    code: error.code.clone(),
+                    message: error.message.clone(),
+                };
+                errors.insert(app.id.clone(), error);
+            }
+        }
+    }
 }
 
 pub(crate) fn errors(app: &AppHandle) -> BTreeMap<String, CommandError> {
     app.state::<Shared>().errors.lock().unwrap().clone()
 }
 
-#[derive(Clone, Copy)]
-enum Operation {
-    Start,
-    Stop,
-    Restart,
+const OPERATIONS: [(&str, Operation); 3] = [
+    ("start", Operation::Start),
+    ("stop", Operation::Stop),
+    ("restart", Operation::Restart),
+];
+
+fn available(operation: Operation, entry: &Entry) -> bool {
+    match operation {
+        Operation::Start => entry.state != AppState::Running && !entry.config_error,
+        // 再起動を待っている間の停止は、予定の取りやめになる。
+        Operation::Stop => entry.state == AppState::Running || entry.is_waiting(),
+        Operation::Restart => entry.state == AppState::Running && !entry.config_error,
+    }
 }
 
-impl Operation {
-    const ALL: [Self; 3] = [Self::Start, Self::Stop, Self::Restart];
+/// メニューのIDから、操作と対象（アプリのIDまたはグループの名前）を取り出す。
+fn parse_menu_id(menu_id: &str) -> Option<(bool, Operation, &str)> {
+    let rest = menu_id.strip_prefix("tray:")?;
+    let (batch, rest) = match rest.strip_prefix("batch:") {
+        Some(rest) => (true, rest),
+        None => (false, rest),
+    };
+    let (key, target) = rest.split_once(':')?;
+    let (_, operation) = OPERATIONS.iter().find(|(name, _)| *name == key)?;
+    Some((batch, *operation, target))
+}
 
-    fn name(self) -> &'static str {
-        match self {
-            Self::Start => "起動",
-            Self::Stop => "停止",
-            Self::Restart => "再起動",
-        }
-    }
-
-    fn key(self) -> &'static str {
-        match self {
-            Self::Start => "start",
-            Self::Stop => "stop",
-            Self::Restart => "restart",
-        }
-    }
-
-    fn available(self, entry: &Entry) -> bool {
-        match self {
-            Self::Start => entry.state != AppState::Running && !entry.config_error,
-            // 再起動を待っている間の停止は、予定の取りやめになる。
-            Self::Stop => entry.state == AppState::Running || entry.is_waiting(),
-            Self::Restart => entry.state == AppState::Running && !entry.config_error,
-        }
-    }
+fn menu_text(text: &str) -> String {
+    text.replace(char::is_control, " ").replace('&', "&&")
 }
 
 #[derive(PartialEq, Eq)]
 struct Entry {
     id: String,
     name: String,
+    group: Option<String>,
     state: AppState,
     readiness: Option<Readiness>,
     auto_restart: Option<AutoRestartStatus>,
@@ -125,8 +146,7 @@ impl Entry {
                 None => "▲ 異常終了",
             },
         };
-        let name = self.name.replace(char::is_control, " ").replace('&', "&&");
-        format!("{name}（{state}）")
+        format!("{}（{state}）", menu_text(&self.name))
     }
 }
 
@@ -147,6 +167,8 @@ struct MenuItems {
     autostart: CheckMenuItem,
     quit: MenuItem,
     apps: BTreeMap<String, [(Operation, MenuItem); 3]>,
+    /// グループごとの一括操作。全体は空文字列（グループの名前には使えない）。
+    batches: BTreeMap<String, [(Operation, MenuItem); 3]>,
 }
 
 pub(crate) fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
@@ -237,6 +259,7 @@ async fn read_overview(
             .map(|app| Entry {
                 id: app.status.id.clone(),
                 name: app.status.name.clone(),
+                group: app.group.clone(),
                 state: app.status.state,
                 readiness: app.status.readiness,
                 auto_restart: app.status.auto_restart.clone(),
@@ -276,22 +299,18 @@ pub(crate) fn menu_event(app: &AppHandle, menu_id: &str) {
         _ => {}
     }
 
-    let Some((key, id)) = menu_id
-        .strip_prefix("tray:")
-        .and_then(|id| id.split_once(':'))
-    else {
-        return;
-    };
-    let operation = match key {
-        "start" => Operation::Start,
-        "stop" => Operation::Stop,
-        "restart" => Operation::Restart,
-        _ => return,
-    };
+    match parse_menu_id(menu_id) {
+        Some((true, operation, group)) => run_batch(app, operation, group),
+        Some((false, operation, id)) => run_app(app, operation, id),
+        None => {}
+    }
+}
+
+fn run_app(app: &AppHandle, operation: Operation, id: &str) {
     let mut name = None;
     with_tray(|tray| {
         let entry = tray.entries.iter().find(|entry| entry.id == id);
-        if let Some(entry) = entry.filter(|entry| tray.connected && operation.available(entry))
+        if let Some(entry) = entry.filter(|entry| tray.connected && available(operation, entry))
             && tray.pending.insert(id.to_owned())
         {
             name = Some(entry.name.clone());
@@ -311,7 +330,12 @@ pub(crate) fn menu_event(app: &AppHandle, menu_id: &str) {
             }
         }
         .await;
-        let failed = result.is_err();
+        let failure = result.is_err().then(|| {
+            format!(
+                "{name}の{}に失敗しました。管理画面で理由を確認できます。",
+                operation.label()
+            )
+        });
         if let Err(error) = result {
             app.state::<Shared>()
                 .errors
@@ -319,24 +343,80 @@ pub(crate) fn menu_event(app: &AppHandle, menu_id: &str) {
                 .unwrap()
                 .insert(id.clone(), error.into());
         }
-        let _ = refresh(&app).await;
-        let _ = app.run_on_main_thread(move || {
-            with_tray(|tray| {
-                tray.pending.remove(&id);
-                tray.update_menu();
-                if failed {
-                    tray.notify(
-                        "操作に失敗しました",
-                        &format!(
-                            "{name}の{}に失敗しました。管理画面で理由を確認できます。",
-                            operation.name()
-                        ),
-                        NIIF_WARNING,
-                    );
-                }
-            })
-        });
+        finish(&app, vec![id], failure).await;
     });
+}
+
+/// `group` が空なら、すべてのアプリを操作する。
+fn run_batch(app: &AppHandle, operation: Operation, group: &str) {
+    let mut ids = Vec::new();
+    with_tray(|tray| {
+        if !tray.connected {
+            return;
+        }
+        ids = members(&tray.entries, group)
+            .filter(|entry| available(operation, entry) && !tray.pending.contains(&entry.id))
+            .map(|entry| entry.id.clone())
+            .collect();
+        tray.pending.extend(ids.iter().cloned());
+        tray.update_menu();
+    });
+    if ids.is_empty() {
+        return;
+    }
+    let (title, target) = if group.is_empty() {
+        ("全体".to_owned(), Target::All)
+    } else {
+        (
+            format!("グループ「{group}」"),
+            Target::Group(group.to_owned()),
+        )
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let result = async {
+            Client::for_current_user()?
+                .batch(operation, &target, Options::default())
+                .await
+        }
+        .await;
+        let label = operation.label();
+        let failure = match result {
+            Ok(result) => {
+                app.state::<Shared>().record_batch(&result);
+                (result.failed > 0).then(|| {
+                    format!(
+                        "{title}の{label}: {}。管理画面で理由を確認できます。",
+                        result.summary()
+                    )
+                })
+            }
+            Err(error) => Some(format!("{title}を{label}できませんでした。{error}")),
+        };
+        finish(&app, ids, failure).await;
+    });
+}
+
+async fn finish(app: &AppHandle, ids: Vec<String>, failure: Option<String>) {
+    let _ = refresh(app).await;
+    let _ = app.run_on_main_thread(move || {
+        with_tray(|tray| {
+            for id in &ids {
+                tray.pending.remove(id);
+            }
+            tray.update_menu();
+            if let Some(message) = failure {
+                tray.notify("操作に失敗しました", &message, NIIF_WARNING);
+            }
+        })
+    });
+}
+
+/// `group` が空なら、すべてのアプリ。
+fn members<'a>(entries: &'a [Entry], group: &'a str) -> impl Iterator<Item = &'a Entry> {
+    entries
+        .iter()
+        .filter(move |entry| group.is_empty() || entry.group.as_deref() == Some(group))
 }
 
 fn with_tray(f: impl FnOnce(&mut Tray)) {
@@ -361,6 +441,7 @@ impl MenuItems {
             ),
             quit: MenuItem::with_id(QUIT, "終了", true, None),
             apps: BTreeMap::new(),
+            batches: BTreeMap::new(),
         }
     }
 
@@ -389,18 +470,18 @@ impl MenuItems {
                 };
                 // メニューを更新しても、既存の操作のWindowsコマンドIDを維持する。
                 let items = self.apps.entry(entry.id.clone()).or_insert_with(|| {
-                    Operation::ALL.map(|operation| {
-                        let id = format!("tray:{}:{}", operation.key(), entry.id);
+                    OPERATIONS.map(|(key, operation)| {
+                        let id = format!("tray:{key}:{}", entry.id);
                         (
                             operation,
-                            MenuItem::with_id(id, operation.name(), true, None),
+                            MenuItem::with_id(id, operation.label(), true, None),
                         )
                     })
                 });
                 let submenu = Submenu::new(&label, !busy);
                 for (_, item) in items
                     .iter()
-                    .filter(|(operation, _)| operation.available(entry))
+                    .filter(|(operation, _)| available(*operation, entry))
                 {
                     submenu.append(item)?;
                 }
@@ -410,11 +491,73 @@ impl MenuItems {
                     menu.append(&submenu)?;
                 }
             }
+            menu.append(&PredefinedMenuItem::separator())?;
+            menu.append(&self.build_batches(entries, pending)?)?;
         }
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&self.autostart)?;
         menu.append(&self.quit)?;
         Ok(menu)
+    }
+
+    fn build_batches(
+        &mut self,
+        entries: &[Entry],
+        pending: &HashSet<String>,
+    ) -> muda::Result<Submenu> {
+        let mut groups: Vec<&str> = Vec::new();
+        for group in entries.iter().filter_map(|entry| entry.group.as_deref()) {
+            if !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+        self.batches
+            .retain(|group, _| group.is_empty() || groups.contains(&group.as_str()));
+        let menu = Submenu::new("一括操作", true);
+        self.append_batch(&menu, "", entries, pending)?;
+        if !groups.is_empty() {
+            menu.append(&PredefinedMenuItem::separator())?;
+        }
+        for group in groups {
+            let running = members(entries, group)
+                .filter(|entry| entry.state == AppState::Running)
+                .count();
+            let label = format!(
+                "{}（実行中 {running}/{}）",
+                menu_text(group),
+                members(entries, group).count()
+            );
+            let submenu = Submenu::new(label, true);
+            self.append_batch(&submenu, group, entries, pending)?;
+            menu.append(&submenu)?;
+        }
+        Ok(menu)
+    }
+
+    fn append_batch(
+        &mut self,
+        menu: &Submenu,
+        group: &str,
+        entries: &[Entry],
+        pending: &HashSet<String>,
+    ) -> muda::Result<()> {
+        // アプリごとの操作と同じく、WindowsコマンドIDを維持する。
+        let items = self.batches.entry(group.to_owned()).or_insert_with(|| {
+            OPERATIONS.map(|(key, operation)| {
+                let prefix = if group.is_empty() { "すべて" } else { "" };
+                let label = format!("{prefix}{}", operation.label());
+                let id = format!("tray:batch:{key}:{group}");
+                (operation, MenuItem::with_id(id, label, true, None))
+            })
+        });
+        for (operation, item) in items {
+            item.set_enabled(
+                members(entries, group)
+                    .any(|entry| available(*operation, entry) && !pending.contains(&entry.id)),
+            );
+            menu.append(item)?;
+        }
+        Ok(())
     }
 }
 
@@ -590,6 +733,7 @@ mod tests {
         Entry {
             id: id.to_owned(),
             name: id.to_owned(),
+            group: None,
             state,
             readiness: None,
             auto_restart: None,
@@ -644,9 +788,9 @@ mod tests {
 
         assert_eq!(waiting.label(), "api（◌ 再起動待ち 2/3）");
         assert_eq!(exhausted.label(), "api（▲ 異常終了）");
-        assert!(Operation::Stop.available(&waiting));
-        assert!(Operation::Start.available(&waiting));
-        assert!(!Operation::Stop.available(&exhausted));
+        assert!(available(Operation::Stop, &waiting));
+        assert!(available(Operation::Start, &waiting));
+        assert!(!available(Operation::Stop, &exhausted));
     }
 
     #[test]
@@ -671,6 +815,57 @@ mod tests {
     }
 
     #[test]
+    fn menu_ids_keep_the_operation_and_the_whole_group_name() {
+        let parse = parse_menu_id;
+        assert_eq!(
+            parse("tray:start:api"),
+            Some((false, Operation::Start, "api"))
+        );
+        // アプリIDにもグループにも「batch」と名付けられる。
+        assert_eq!(
+            parse("tray:stop:batch"),
+            Some((false, Operation::Stop, "batch"))
+        );
+        assert_eq!(
+            parse("tray:batch:restart:a:b"),
+            Some((true, Operation::Restart, "a:b"))
+        );
+        assert_eq!(parse("tray:batch:stop:"), Some((true, Operation::Stop, "")));
+        for id in ["tray:open", "tray:unknown:api", "start:api"] {
+            assert_eq!(parse(id), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn batch_menu_enables_only_operations_with_something_to_do() {
+        let grouped = |id: &str, group: &str, state| Entry {
+            group: Some(group.to_owned()),
+            ..app(id, state)
+        };
+        let mut entries = [
+            grouped("api", "backend", AppState::Running),
+            grouped("web", "front", AppState::Stopped),
+            app("batch", AppState::Stopped),
+        ];
+        let mut items = MenuItems::new();
+        let mut pending = HashSet::new();
+        let enabled = |items: &MenuItems, group: &str| {
+            let items = items.batches[group].each_ref();
+            items.map(|(_, item)| item.is_enabled())
+        };
+        items.build(&entries, true, &pending).unwrap();
+        assert_eq!(enabled(&items, ""), [true, true, true]);
+        assert_eq!(enabled(&items, "backend"), [false, true, true]);
+        assert_eq!(enabled(&items, "front"), [true, false, false]);
+
+        pending.insert("web".to_owned());
+        entries[0].group = None;
+        items.build(&entries, true, &pending).unwrap();
+        assert_eq!(enabled(&items, "front"), [false; 3]);
+        assert!(!items.batches.contains_key("backend"));
+    }
+
+    #[test]
     fn rebuilding_the_menu_preserves_native_command_ids() {
         let mut items = MenuItems::new();
         let mut entries = [
@@ -691,6 +886,10 @@ mod tests {
             assert_ne!(start, u32::MAX);
             assert_eq!(start, GetMenuItemID(after_batch, 0));
             assert_eq!(GetMenuItemID(previous, 0), GetMenuItemID(next, 0));
+            // 区切りの後の「一括操作」。
+            let start_all = GetMenuItemID(GetSubMenu(previous, 5), 0);
+            assert_ne!(start_all, u32::MAX);
+            assert_eq!(start_all, GetMenuItemID(GetSubMenu(next, 5), 0));
         }
     }
 }
