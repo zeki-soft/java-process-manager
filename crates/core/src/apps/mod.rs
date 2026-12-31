@@ -1,5 +1,6 @@
 //! 登録したJavaアプリの起動・停止・再起動。
 
+mod build;
 mod config;
 mod labels;
 mod output;
@@ -9,13 +10,14 @@ mod secret;
 pub mod settings;
 mod state;
 
+pub(crate) use build::MAX_TIMEOUT as MAX_BUILD_TIMEOUT;
 pub use config::is_valid_id;
 pub use readiness::{HealthCheck, Readiness};
 pub use restart::{AutoRestart, AutoRestartStatus};
 
 use std::{
     collections::{BTreeMap, HashMap},
-    env, io,
+    env, fs, io,
     os::windows::{io::OwnedHandle, process::CommandExt},
     path::Path,
     process::{Command, Stdio},
@@ -62,6 +64,16 @@ impl AppError {
     }
 }
 
+/// 起動と再起動のしかた。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LaunchOptions {
+    /// 予定ポートの重複を調べない。
+    pub allow_port_conflict: bool,
+    /// 起動の前に、設定されたビルドを行う。
+    pub build: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AppState {
@@ -104,6 +116,9 @@ pub struct AppStatus {
     /// 自動再起動の進み具合。関わっていなければ `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_restart: Option<AutoRestartStatus>,
+    /// ビルドを始めた時刻。ビルドしている間だけ入る。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub building_since: Option<DateTime<Utc>>,
     pub stdout_log: String,
     pub stderr_log: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -167,6 +182,9 @@ pub struct AppOverview {
     pub port_warnings: Vec<String>,
     /// この登録では起動できない理由。
     pub config_error: Option<String>,
+    /// ビルドしてから起動できるか。`config_error` もあれば、jarがまだないことを示す。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_build: bool,
 }
 
 /// アプリの管理。常駐プロセスに1つだけ置く。
@@ -189,6 +207,8 @@ struct Inner {
     handles: HashMap<String, Arc<ProcessHandle>>,
     /// 起動完了を確かめるアプリの、最新の結果。
     readiness: HashMap<String, watch::Receiver<Readiness>>,
+    /// 進行中のビルド。`BuildSlot` が消すまで残る。
+    builds: HashMap<String, build::InProgress>,
     /// 実行中のJavaプロセスに付けた任意の名前。
     labels: ProcessLabels,
 }
@@ -265,6 +285,7 @@ impl Manager {
         let inner = self.refreshed();
         if let Some(record) = inner.records.get(id) {
             let mut status = self.describe(id, record);
+            status.building_since = inner.building_since(id);
             status.readiness = inner.readiness_of(id);
             if let Some(pid) = status.pid {
                 status.display_name = inner.label_for(pid);
@@ -287,6 +308,7 @@ impl Manager {
             }
             return Ok(status);
         }
+        let building_since = inner.building_since(id);
         drop(inner);
         let config = config::find(&self.paths.apps_file(), id)?;
         let git = git::resolve(&config.working_directory, config.git.as_ref());
@@ -294,6 +316,7 @@ impl Manager {
             name: config.name.unwrap_or_else(|| id.to_owned()),
             working_directory: Some(config.working_directory.to_string_lossy().into_owned()),
             git,
+            building_since,
             ..self.blank_status(id)
         })
     }
@@ -350,7 +373,7 @@ impl Manager {
             .map_err(|error| AppError::new("settings_io", error.to_string()))?
     }
 
-    pub async fn logs(&self, id: &str, lines: u16) -> Result<logs::LogTail, AppError> {
+    pub async fn logs(&self, id: &str, lines: u16, build: bool) -> Result<logs::LogTail, AppError> {
         if !is_valid_id(id) || !(1..=logs::MAX_TAIL_LINES).contains(&lines) {
             return Err(AppError::new(
                 "invalid_arguments",
@@ -362,7 +385,8 @@ impl Manager {
         }
         self.status(id)?;
         let (paths, app_id) = (self.paths.clone(), id.to_owned());
-        tokio::task::spawn_blocking(move || logs::tail(&paths, &app_id, lines))
+        let read = if build { logs::build_tail } else { logs::tail };
+        tokio::task::spawn_blocking(move || read(&paths, &app_id, lines))
             .await
             .map_err(|error| AppError::new("log_read_failed", error.to_string()))?
             .map_err(|error| {
@@ -473,13 +497,27 @@ impl Manager {
         logs::prune(&self.paths);
     }
 
-    pub async fn start(&self, id: &str, allow_port_conflict: bool) -> Result<AppStatus, AppError> {
+    pub async fn start(&self, id: &str, options: LaunchOptions) -> Result<AppStatus, AppError> {
+        let slot = self.build_slot(id, options.build)?;
         let operation = self.operation(id);
         let _guard = operation.lock().await;
-        self.launch(id, allow_port_conflict, None).await
+        if let Some(slot) = slot {
+            self.reject_running(id)?;
+            let config = config::find(&self.paths.apps_file(), id)?;
+            config.check_before_build()?;
+            if !options.allow_port_conflict {
+                self.check_port_conflicts(&config, None).await?;
+            }
+            self.build(slot, &config).await?;
+        }
+        self.launch(id, options.allow_port_conflict, None).await
     }
 
     pub async fn stop(&self, id: &str, force: bool) -> Result<AppStatus, AppError> {
+        // 操作の鍵はビルドが持っているので、先に中止を伝える。
+        if let Some(build) = self.lock().builds.get(id) {
+            build.cancel.send_replace(true);
+        }
         if force {
             // 正常終了を待っている間でも割り込めるよう、鍵を取らない。
             return self.kill(id).await;
@@ -489,22 +527,118 @@ impl Manager {
         self.ask_to_exit(id).await
     }
 
-    pub async fn restart(
-        &self,
-        id: &str,
-        allow_port_conflict: bool,
-    ) -> Result<AppStatus, AppError> {
+    pub async fn restart(&self, id: &str, options: LaunchOptions) -> Result<AppStatus, AppError> {
+        let slot = self.build_slot(id, options.build)?;
         let operation = self.operation(id);
         let _guard = operation.lock().await;
         // 設定の誤りや他プロセスのポート重複で起動できないのに、動いているアプリを止めない。
         let config = config::find(&self.paths.apps_file(), id)?;
-        config.command()?;
-        if !allow_port_conflict {
+        if options.build {
+            config.check_before_build()?;
+        } else {
+            config.command()?;
+        }
+        if !options.allow_port_conflict {
             let own_pid = self.refreshed().handles.get(id).map(|process| process.pid);
             self.check_port_conflicts(&config, own_pid).await?;
         }
         self.ask_to_exit(id).await?;
-        self.launch(id, allow_port_conflict, None).await
+        // 動いている間はjarを差し替えられないため、止めてからビルドする。
+        if let Some(slot) = slot {
+            self.build(slot, &config).await?;
+        }
+        self.launch(id, options.allow_port_conflict, None).await
+    }
+
+    /// ビルド中のアプリへの、二重の起動やビルドを断る。`build` なら、これからのビルドを登録する。
+    fn build_slot(&self, id: &str, build: bool) -> Result<Option<BuildSlot<'_>>, AppError> {
+        let mut inner = self.lock();
+        if inner.builds.contains_key(id) {
+            return Err(AppError::new(
+                "build_in_progress",
+                format!("アプリ「{id}」はビルド中です。`java-manager stop {id}` で中止できます"),
+            ));
+        }
+        if !build {
+            return Ok(None);
+        }
+        let (cancel, cancelled) = watch::channel(false);
+        let progress = build::InProgress {
+            since: None,
+            cancel,
+        };
+        inner.builds.insert(id.to_owned(), progress);
+        Ok(Some(BuildSlot {
+            manager: self,
+            id: id.to_owned(),
+            cancelled,
+        }))
+    }
+
+    /// 止まっているアプリをビルドする。操作の鍵を取ってから呼ぶ。
+    async fn build(&self, slot: BuildSlot<'_>, config: &config::AppConfig) -> Result<(), AppError> {
+        let id = &slot.id;
+        let build = config.check_before_build()?;
+        {
+            let mut inner = self.refreshed();
+            // ビルドの間や失敗した後に、自動再起動で古いものを起動しない。
+            inner.cancel_restart(id, &self.paths);
+            if let Some(progress) = inner.builds.get_mut(id) {
+                progress.since = Some(Utc::now());
+            }
+        }
+        let failed = |code, reason: String| {
+            AppError::new(
+                code,
+                format!("アプリ「{id}」の{reason}。アプリは起動していません"),
+            )
+        };
+        let broken = |e: io::Error| failed("build_failed", format!("ビルドを実行できません: {e}"));
+        let log = self.paths.build_log(id);
+        if let Some(folder) = log.parent() {
+            fs::create_dir_all(folder).map_err(broken)?;
+        }
+        let output = fs::File::create(&log).map_err(broken)?;
+        let limit = Duration::from_secs(build.timeout_seconds.into());
+        let command = build.command(config);
+        let outcome = build::run(command, output, limit, slot.cancelled.clone())
+            .await
+            .map_err(broken)?;
+        let mut error = match outcome {
+            // 終わったのと同時に、停止を頼まれていることがある。
+            build::Outcome::Succeeded if !*slot.cancelled.borrow() => return Ok(()),
+            build::Outcome::Succeeded | build::Outcome::Cancelled => {
+                return Err(failed("build_cancelled", "ビルドを中止しました".to_owned()));
+            }
+            build::Outcome::Failed(code) => failed(
+                "build_failed",
+                format!("ビルドに失敗しました（終了コード {}）", code.cast_signed()),
+            ),
+            build::Outcome::TimedOut => failed(
+                "build_timeout",
+                format!(
+                    "ビルドが{}秒で終わらないため中止しました",
+                    build.timeout_seconds
+                ),
+            ),
+        };
+        let text = output::tail(&log, FAILURE_LINES);
+        if !text.is_empty() {
+            error
+                .message
+                .push_str(&format!("\n--- {}\n{text}", log.display()));
+        }
+        Err(error)
+    }
+
+    fn reject_running(&self, id: &str) -> Result<(), AppError> {
+        match self.refreshed().handles.get(id) {
+            Some(process) => Err(AppError::new(
+                "already_running",
+                format!("アプリ「{id}」は既に実行中です（PID {}）", process.pid),
+            )),
+            None => Ok(()),
+        }
     }
 
     /// 実行中のJavaプロセスに、管理対象かどうかを付けて返す。
@@ -565,6 +699,7 @@ impl Manager {
             let process = managed
                 .iter()
                 .find(|process| Some(process.pid) == status.pid);
+            status.building_since = inner.building_since(&status.id);
             if status.state == AppState::Running {
                 status.readiness = inner.readiness_of(&status.id);
                 if let Some(pid) = status.pid {
@@ -618,6 +753,7 @@ impl Manager {
                 status,
                 registered,
                 group: None,
+                can_build: false,
             }
         };
         let mut apps: Vec<AppOverview> = summaries
@@ -633,6 +769,7 @@ impl Manager {
                 }
                 AppOverview {
                     group: summary.group,
+                    can_build: summary.can_build,
                     ..entry(
                         status,
                         summary.working_directory,
@@ -863,12 +1000,7 @@ impl Manager {
         retry: Option<AutoRestartStatus>,
     ) -> Result<AppStatus, AppError> {
         let manual = retry.is_none();
-        if let Some(process) = self.refreshed().handles.get(id) {
-            return Err(AppError::new(
-                "already_running",
-                format!("アプリ「{id}」は既に実行中です（PID {}）", process.pid),
-            ));
-        }
+        self.reject_running(id)?;
         let config = config::find(&self.paths.apps_file(), id)?;
         let mut command = config.command()?;
         if !allow_port_conflict {
@@ -1125,6 +1257,7 @@ impl Manager {
             exited_at: None,
             stop_reason: None,
             auto_restart: None,
+            building_since: None,
             stdout_log: stdout.to_string_lossy().into_owned(),
             stderr_log: stderr.to_string_lossy().into_owned(),
             working_directory: None,
@@ -1192,7 +1325,24 @@ impl Manager {
     }
 }
 
+/// ビルドの登録。起動へ進むときと、途中でやめたときに消す。
+struct BuildSlot<'a> {
+    manager: &'a Manager,
+    id: String,
+    cancelled: watch::Receiver<bool>,
+}
+
+impl Drop for BuildSlot<'_> {
+    fn drop(&mut self) {
+        self.manager.lock().builds.remove(&self.id);
+    }
+}
+
 impl Inner {
+    fn building_since(&self, id: &str) -> Option<DateTime<Utc>> {
+        self.builds.get(id)?.since
+    }
+
     fn managed_id(&self, pid: u32) -> Option<String> {
         self.handles
             .iter()

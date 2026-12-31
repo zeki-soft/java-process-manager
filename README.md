@@ -97,6 +97,7 @@ npm run build:installer
 - **登録したアプリ**: 停止中のものも含めて表示し、起動・停止・再起動ができます。上のボタンで、状態ごとに絞り込めます。[グループ](#グループと一括操作)を設定すると、まとめて表示・操作できます。登録のしかたは「[Javaアプリの登録と操作](#javaアプリの登録と操作)」を見てください。
 - **そのほかのJava**: このツールで起動していないJavaです。確認のうえ、強制終了だけができます。
 - 一覧は2秒ごとに更新します。「最新ではありません」と出ている間は操作できません。「再接続」を押すと、常駐プロセスを起動してつなぎ直します。
+- [ビルド](#ビルドしてから起動する)を設定したアプリには、「ビルドして起動」「ビルドして再起動」が出ます。
 - 停止を頼んで10秒たっても終わらないときは、「強制終了」ボタンが出ます。
 - 登録の内容に誤りがあると「設定エラー」と理由を表示します。設定ファイルを直すと、自動で消えます。
 
@@ -125,7 +126,7 @@ npm run build:installer
 
 ```powershell
 ./target/release/java-manager.exe ping          # 接続を確認する（動いていなければ起動する）
-./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":12,"version":"0.1.0"}
+./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":13,"version":"0.1.0"}
 ./target/release/java-manager.exe list          # 実行中のJavaプロセスを一覧にする
 ./target/release/java-manager.exe list --json
 ./target/release/java-manager.exe list --all --json # 停止中を含む登録済みアプリと外部起動のJava
@@ -135,7 +136,9 @@ npm run build:installer
 ./target/release/java-manager.exe stop my-app
 ./target/release/java-manager.exe start --group backend # グループのアプリをまとめて起動する（stop・restartも同じ）
 ./target/release/java-manager.exe stop --all     # 動いているアプリをすべて停止する
+./target/release/java-manager.exe restart my-app --build # 止めて、ビルドしてから起動する（startも同じ）
 ./target/release/java-manager.exe logs my-app --tail 100 --json
+./target/release/java-manager.exe logs my-app --build   # 最新のビルドの出力を読む
 ./target/release/java-manager.exe daemon start  # 常駐プロセスを起動する
 ./target/release/java-manager.exe daemon status # 常駐プロセスが動いているか確認する（起動しない）
 ./target/release/java-manager.exe daemon stop   # 常駐プロセスを停止する（起動したアプリは動き続ける）
@@ -149,7 +152,7 @@ npm run build:installer
 | 1 | 失敗 |
 | 2 | 引数の誤り（`invalid_arguments`） |
 
-自動化では終了コードと`error.code`で結果を判断します。主なコードは、登録IDが見つからない`app_not_found`、二重起動の`already_running`、起動前のポート重複の`port_conflict`、正常終了の時間切れの`stop_timeout`、権限不足の`access_denied`、確認が必要な`confirmation_required`、[一括操作](#グループと一括操作)の一部が失敗した`partial_failure`です。旧版との`protocol_mismatch`が出たら、`daemon stop`のあとで再接続してください。
+自動化では終了コードと`error.code`で結果を判断します。主なコードは、登録IDが見つからない`app_not_found`、二重起動の`already_running`、起動前のポート重複の`port_conflict`、正常終了の時間切れの`stop_timeout`、権限不足の`access_denied`、確認が必要な`confirmation_required`、[一括操作](#グループと一括操作)の一部が失敗した`partial_failure`、[ビルド](#ビルドしてから起動する)に失敗した`build_failed`です。旧版との`protocol_mismatch`が出たら、`daemon stop`のあとで再接続してください。
 
 ### `list`の結果
 
@@ -221,9 +224,9 @@ npm run build:installer
 |---|---|---|
 | `list_java_processes` | `includeStopped`（既定 `true`） | 登録済みアプリと外部 Java の一覧（`false` で実行中のみ） |
 | `get_java_process_status` | `appId` | 指定アプリの状態・PID・作業フォルダ・Git 情報・ログパス |
-| `start_java_application` | `appId`, `allowPortConflict`, `waitUntilReady` | 指定アプリの起動（ポート重複時は `port_conflict`）。`waitUntilReady: true` で[起動完了](#起動完了の確認)まで待つ |
+| `start_java_application` | `appId`, `allowPortConflict`, `waitUntilReady`, `build` | 指定アプリの起動（ポート重複時は `port_conflict`）。`waitUntilReady: true` で[起動完了](#起動完了の確認)まで待つ。`build: true` で[ビルドしてから起動](#ビルドしてから起動する)する |
 | `stop_java_application` | `appId`, `confirm`（必須 `true`）, `force` | 指定アプリの停止（通常は正常終了、`force: true` で強制終了） |
-| `restart_java_application` | `appId`, `allowPortConflict`, `waitUntilReady` | 指定アプリの再起動 |
+| `restart_java_application` | `appId`, `allowPortConflict`, `waitUntilReady`, `build` | 指定アプリの再起動 |
 | `get_java_application_logs` | `appId`, `tail`（1〜1000、既定 100） | 最新起動の `stdout` / `stderr` 末尾（`untrustedOutput: true` 付き） |
 | `set_java_process_name` | `pid`, `name`（1〜120文字、`null`/空文字で解除） | 実行中の Java プロセス（外部起動を含む）に任意の表示名を設定・変更・解除 |
 
@@ -240,6 +243,8 @@ npm run build:installer
 すべてのツールは `structuredContent` と `content[0].text` に同じ構造化 JSON を返します。成功時は `{"ok": true, "data": ...}`、失敗時は `isError: true` で `{"ok": false, "error": {"code": "...", "message": "..."}}` を返します（主なコード: `confirmation_required`、`read_only_mode`、`app_not_allowed`、`port_conflict`、`app_not_found`、`invalid_arguments`、`ready_timeout`）。
 
 `waitUntilReady` で待つ間は、同じ接続のほかの呼び出しも待ちます。クライアント側のツールの制限時間が `timeoutSeconds` より短い場合は、指定せずに起動し、`get_java_process_status` の `readiness` を確認してください。
+
+`build: true` で実行するのは、登録済みのビルドコマンドだけです。コマンドはMCPから指定も変更もできません。ビルドが終わるまで応答を返さないため、同じ接続のほかの呼び出しも待ちます。クライアントが先に時間切れになっても、ビルドと起動は続きます。進み具合は `get_java_process_status` の `buildingSince` で確認できます。
 
 ### Codex の接続設定例
 
@@ -318,6 +323,7 @@ Gitリポジトリ内の作業フォルダを指定すると、リポジトリ�
 | `git` | | 関連付けるGit情報（`repository`・`worktreePath`・`branch`）。省略時は作業フォルダから自動検出する |
 | `healthCheck` | | 起動完了の確かめ方。「[起動完了の確認](#起動完了の確認)」を参照 |
 | `autoRestart` | | 異常終了したときの自動再起動。「[異常終了したときの自動再起動](#異常終了したときの自動再起動)」を参照 |
+| `build` | | 起動の前に行うビルド。「[ビルドしてから起動する](#ビルドしてから起動する)」を参照 |
 | `secretEnv` | | 機密環境変数の暗号文。管理画面で設定する |
 
 環境変数の「機密値」を選ぶと、Windowsユーザー単位の暗号化（DPAPI）で値を保護し、`secretEnv` に暗号文を保存します。保存済みの機密値は編集画面の空欄を維持すれば引き継げます。既存の平文の環境変数は、同じ行で「機密値」を選び保存すると暗号化されます。通常の環境変数、アプリ引数、JVMオプションは平文で保存します。
@@ -332,6 +338,29 @@ Gitリポジトリ内の作業フォルダを指定すると、リポジトリ�
 - **`restart`**: `stop`と同じように止めてから起動します。止まらなければ、起動せずにエラーになります。
 
 `status --json`の`state`は、`running`（実行中）、`stopped`（停止）、`failed`（頼んでいないのに0以外で終了）のどれかです。`stdoutLog`と`stderrLog`は、その起動の最新ファイルのパスです。分割したファイルや以前の起動は「[コンソールログ](#コンソールログ)」から参照できます。
+
+### ビルドしてから起動する
+
+`build`を設定すると、「ビルド → 起動」や「停止 → ビルド → 起動」を1回の操作で行えます。管理画面では、設定の「ビルド」で指定できます。
+
+```json
+"build": { "command": "gradlew.bat bootJar", "timeoutSeconds": 600, "workingDirectory": "C:\\work\\my-app" }
+```
+
+| 項目 | 既定値 | 内容 |
+|---|---|---|
+| `command` | | `cmd.exe`で実行する1行のコマンド。`mvn package -DskipTests`や`./gradlew bootJar`のようにも書ける |
+| `timeoutSeconds` | 600 | 制限時間（秒）。1〜3600 |
+| `workingDirectory` | アプリの作業フォルダ | 実行するフォルダの絶対パス |
+
+- 「ビルドして起動」「ビルドして再起動」やCLIの`--build`で頼んだときだけ実行します。普通の起動、自動再起動、一括操作ではビルドしません。
+- 再起動では、アプリを止めてからビルドします。Windowsでは、動いているアプリのjarを安全に差し替えられないためです。ビルドに失敗すると、アプリは止まったままになります。
+- 失敗すると起動せず、`build_failed`と終了コード、出力の末尾を示します。制限時間を過ぎると`build_timeout`になります。
+- ビルド中は`status --json`などに`buildingSince`が入ります。「ビルドを中止」や`stop`で中止できます。CLIを途中で閉じても、ビルドと起動は続きます。`daemon stop`を実行すると、ビルドも中止します。
+- jarやクラスのフォルダがまだなくても、`build`があれば登録できます。一覧では「未ビルド」と表示します。
+- アプリの`env`と、`jdk`を指定していれば`JAVA_HOME`を引き継ぎます。機密環境変数は、ビルドの出力に残るおそれがあるため渡しません。
+- Gradleは、次のビルドを速くするためのプロセス（Gradle Daemon）を残します。一覧では「そのほかのJava」に表示されます。残したくない場合は、コマンドに`--no-daemon`を付けてください。
+- 残る出力は最新の1回分です。ログ画面の「最新のビルド」か`logs <app-id> --build`で読めます。
 
 ### グループと一括操作
 

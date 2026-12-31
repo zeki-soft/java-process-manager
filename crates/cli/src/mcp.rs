@@ -12,7 +12,7 @@ use std::{
 
 use clap::Args;
 use java_manager_core::{
-    apps::{AppStatus, is_valid_id},
+    apps::{AppStatus, LaunchOptions, is_valid_id},
     client::{Client, ClientError},
     launch,
     logs::MAX_TAIL_LINES,
@@ -331,6 +331,11 @@ fn tool_definitions(policy: &Policy) -> Value {
                         "type": "boolean",
                         "default": false,
                         "description": "Wait until the app's configured healthCheck passes (up to its timeoutSeconds; other calls on this connection wait too). Fails with ready_timeout if it does not pass in time (the app keeps running). Without a healthCheck this has no effect. If your client's tool timeout is shorter, leave this false and poll readiness with get_java_process_status."
+                    },
+                    "build": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Run the app's configured build command first (stopping the app before building, since a running jar cannot be replaced). Only for apps with canBuild: true in list_java_processes. Fails with build_failed or build_timeout and leaves the app stopped if the build does not succeed. Blocks until the build ends; if your client's tool timeout is shorter, the build and start still continue and buildingSince in get_java_process_status shows progress. stop_java_application cancels a build."
                     }
                 }
             },
@@ -392,6 +397,11 @@ fn tool_definitions(policy: &Policy) -> Value {
                         "type": "boolean",
                         "default": false,
                         "description": "Wait until the app's configured healthCheck passes (up to its timeoutSeconds; other calls on this connection wait too). Fails with ready_timeout if it does not pass in time (the app keeps running). Without a healthCheck this has no effect. If your client's tool timeout is shorter, leave this false and poll readiness with get_java_process_status."
+                    },
+                    "build": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Run the app's configured build command first (stopping the app before building, since a running jar cannot be replaced). Only for apps with canBuild: true in list_java_processes. Fails with build_failed or build_timeout and leaves the app stopped if the build does not succeed. Blocks until the build ends; if your client's tool timeout is shorter, the build and start still continue and buildingSince in get_java_process_status shows progress. stop_java_application cancels a build."
                     }
                 }
             },
@@ -481,6 +491,17 @@ struct StartArgs {
     allow_port_conflict: bool,
     #[serde(default)]
     wait_until_ready: bool,
+    #[serde(default)]
+    build: bool,
+}
+
+impl StartArgs {
+    fn options(&self) -> LaunchOptions {
+        LaunchOptions {
+            allow_port_conflict: self.allow_port_conflict,
+            build: self.build,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -616,7 +637,7 @@ async fn call_start(arguments: Value, client: &Client, policy: &Policy) -> Value
     if let Err(error) = ensure_daemon(client).await {
         return error;
     }
-    let started = client.start(&args.app_id, args.allow_port_conflict).await;
+    let started = client.start(&args.app_id, args.options()).await;
     launched(started, client, args.wait_until_ready).await
 }
 
@@ -661,7 +682,7 @@ async fn call_restart(arguments: Value, client: &Client, policy: &Policy) -> Val
     if let Err(error) = ensure_daemon(client).await {
         return error;
     }
-    let started = client.restart(&args.app_id, args.allow_port_conflict).await;
+    let started = client.restart(&args.app_id, args.options()).await;
     launched(started, client, args.wait_until_ready).await
 }
 

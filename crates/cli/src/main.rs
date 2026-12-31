@@ -11,7 +11,7 @@ use std::{
 
 use clap::{Args, Parser, Subcommand};
 use java_manager_core::{
-    apps::{AppStatus, is_valid_id},
+    apps::{AppStatus, LaunchOptions, is_valid_id},
     batch::{BatchResult, Operation, Options, Target},
     client::{Client, ClientError},
     java::JavaProcess,
@@ -59,6 +59,9 @@ enum Command {
         /// 標準出力と標準エラー、それぞれの末尾の行数
         #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u16).range(1..=i64::from(MAX_TAIL_LINES)))]
         tail: u16,
+        /// 起動のログではなく、最新のビルドの出力を読む
+        #[arg(long)]
+        build: bool,
     },
     /// 常駐プロセスを操作する
     #[command(subcommand)]
@@ -77,6 +80,9 @@ struct LaunchArgs {
     /// healthCheckで準備ができたと確認できるまで待つ
     #[arg(long)]
     wait: bool,
+    /// 設定したビルドが終わってから起動する（動いていれば、止めてからビルドする）
+    #[arg(long, conflicts_with_all = ["group", "all"])]
+    build: bool,
 }
 
 #[derive(Args)]
@@ -299,11 +305,19 @@ async fn run(command: Command, json: bool) -> Result<Success, Failure> {
             let text = text::list(&list);
             success(list, text)
         }
-        Command::Start(args) => launch_apps(&client, Operation::Start, args).await,
-        Command::Restart(args) => launch_apps(&client, Operation::Restart, args).await,
+        Command::Start(args) => launch_apps(&client, Operation::Start, args, !json).await,
+        Command::Restart(args) => launch_apps(&client, Operation::Restart, args, !json).await,
         Command::Status { app_id } => app(client.status(&app_id).await?),
-        Command::Logs { app_id, tail } => {
-            let logs = client.logs(&app_id, tail).await?;
+        Command::Logs {
+            app_id,
+            tail,
+            build,
+        } => {
+            let logs = if build {
+                client.build_log(&app_id, tail).await?
+            } else {
+                client.logs(&app_id, tail).await?
+            };
             let text = text::logs(&logs);
             success(logs, text)
         }
@@ -339,11 +353,13 @@ async fn launch_apps(
     client: &Client,
     operation: Operation,
     args: LaunchArgs,
+    interactive: bool,
 ) -> Result<Success, Failure> {
     let LaunchArgs {
         target,
         allow_port_conflict,
         wait,
+        build,
     } = args;
     let Some(app_id) = target.app_id else {
         let options = Options {
@@ -354,9 +370,18 @@ async fn launch_apps(
         let target = batch_target(target.group);
         return batch(client.batch(operation, &target, options).await?);
     };
+    if build && interactive {
+        eprintln!(
+            "ビルドが終わるまで待ちます。中止するには、別のターミナルで `java-manager stop {app_id}` を実行してください"
+        );
+    }
+    let options = LaunchOptions {
+        allow_port_conflict,
+        build,
+    };
     let status = match operation {
-        Operation::Restart => client.restart(&app_id, allow_port_conflict).await?,
-        _ => client.start(&app_id, allow_port_conflict).await?,
+        Operation::Restart => client.restart(&app_id, options).await?,
+        _ => client.start(&app_id, options).await?,
     };
     app(if wait {
         client.wait_until_ready(status).await?

@@ -81,6 +81,25 @@
             "branch": { "type": ["string", "null"], "minLength": 1 }
           }
         },
+        "build": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["command"],
+          "description": "「ビルドして起動」「ビルドして再起動」や --build で、起動の前に実行するビルド。",
+          "properties": {
+            "command": {
+              "type": "string",
+              "pattern": "^[^\\r\\n\\u0000]*[^\\s\\u0000][^\\r\\n\\u0000]*$",
+              "description": "cmd.exeで実行する1行のコマンド。例: gradlew.bat bootJar"
+            },
+            "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 600 },
+            "workingDirectory": {
+              "type": ["string", "null"],
+              "minLength": 1,
+              "description": "実行するフォルダの絶対パス。省略時はアプリの作業フォルダです。"
+            }
+          }
+        },
         "autoRestart": {
           "type": ["object", "null"],
           "additionalProperties": false,

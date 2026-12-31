@@ -62,6 +62,11 @@ impl Paths {
         self.data.join("logs")
     }
 
+    /// 最新のビルドの出力。標準エラーも同じファイルにまとめる。
+    pub(crate) fn build_log(&self, id: &str) -> PathBuf {
+        self.logs_dir().join("builds").join(format!("{id}.log"))
+    }
+
     pub(crate) fn log_workers(&self) -> PathBuf {
         self.data.join("log-workers")
     }

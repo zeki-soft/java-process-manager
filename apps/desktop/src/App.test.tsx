@@ -427,6 +427,117 @@ test("設定でグループを入力し、今あるグループを候補に出�
   }
 });
 
+test("ビルドを設定したアプリだけ、ビルドして起動・再起動できる", async () => {
+  data.apps = [app("api", { ...running, canBuild: true }), app("batch", { canBuild: true }), app("admin")];
+  handlers.start_app = ({ allowPortConflict }) => {
+    if (!allowPortConflict) throw { code: "port_conflict", message: "TCPポート 8080 は使用中です" };
+  };
+  await open();
+  expect(within(row("adminアプリ")).queryByRole("button", { name: /ビルド/ })).toBeNull();
+  await click(button(row("apiアプリ"), "ビルドして再起動"));
+  expect(calls("restart_app").at(-1)?.[1]).toEqual({ id: "api", build: true });
+  await click(button(row("apiアプリ"), "再起動"));
+  expect(calls("restart_app").at(-1)?.[1]).toEqual({ id: "api" });
+
+  // 重複を無視してやり直すときも、頼まれたビルドを行う。
+  await click(button(row("batchアプリ"), "ビルドして起動"));
+  await click(button(row("batchアプリ"), "警告を無視して起動"));
+  expect(calls("start_app").map(([, args]) => args)).toEqual([
+    { id: "batch", build: true },
+    { id: "batch", build: true, allowPortConflict: true },
+  ]);
+});
+
+test("ビルド中は中止だけができ、中止を失敗として扱わない", async () => {
+  data.apps = [app("api", { canBuild: true })];
+  let reject = (_: unknown) => {};
+  handlers.start_app = () => new Promise((_, fail) => { reject = fail; });
+  handlers.stop_app = () => {
+    data = { ...data, apps: [app("api", { canBuild: true })] };
+    reject({ code: "build_cancelled", message: "ビルドを中止しました" });
+  };
+  await open();
+  await click(button(row("apiアプリ"), "ビルドして起動"));
+  expect(within(row("apiアプリ")).getByText("ビルド中…")).toBeTruthy();
+  data = { ...data, apps: [app("api", { canBuild: true, buildingSince: "2026-12-28T03:00:00Z" })] };
+  await advance(2000);
+  const api = row("apiアプリ");
+  expect(within(api).getByText("ビルド中")).toBeTruthy();
+  expect(within(api).queryByRole("button", { name: /起動/ })).toBeNull();
+  expect(button(api, "設定").disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "すべて起動" }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "すべて停止…" }).disabled).toBe(false);
+
+  await click(button(api, "ビルドを中止"));
+  expect(calls("stop_app")).toEqual([["stop_app", { id: "api", force: false }]]);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(button(row("apiアプリ"), "ビルドして起動").disabled).toBe(false);
+});
+
+test("ビルドの失敗の理由から、ビルドのログを開ける", async () => {
+  data.apps = [app("api", { canBuild: true, configError: "jarが見つかりません: C:\\work\\api\\api.jar" })];
+  handlers.restart_app = handlers.start_app = () => {
+    throw { code: "build_failed", message: "アプリ「api」のビルドに失敗しました（終了コード 1）" };
+  };
+  handlers.log_runs = () => [{ id: "latest", startedAt: "2026-12-28T03:00:00Z" }, { id: "build", startedAt: null }];
+  handlers.log_page = ({ run }) => ({ text: `${run}の出力`, start: 0, end: 10, size: 10, segments: [], warning: null });
+  await open();
+  // jarがまだないだけなら、誤りとして扱わず、ビルドを勧める。
+  const api = row("apiアプリ");
+  expect(within(api).getByText("未ビルド")).toBeTruthy();
+  expect(within(api).queryByText("設定エラー")).toBeNull();
+  expect(button(api, "起動").disabled).toBe(true);
+  await click(button(api, "ビルドして起動"));
+  expect(within(api).getByRole("alert").textContent).toContain("終了コード 1");
+  await click(button(api, "ビルドのログ"));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByText("buildの出力")).toBeTruthy();
+  expect(within(dialog).queryByRole("button", { name: /stderr/ })).toBeNull();
+  expect(within(dialog).getByRole("option", { name: "最新のビルド" })).toBeTruthy();
+  fireEvent.change(within(dialog).getByLabelText("起動履歴"), { target: { value: "" } });
+  await advance(0);
+  expect(within(dialog).getByText("latestの出力")).toBeTruthy();
+});
+
+test("まだ起動していないアプリでは、ビルドの出力を起動のログとして表示しない", async () => {
+  handlers.log_runs = () => [{ id: "build", startedAt: null }];
+  await open();
+  await click(button(row("adminアプリ"), "ログ"));
+  expect(within(screen.getByRole("dialog")).getByText("この出力のログはありません。")).toBeTruthy();
+  expect(calls("log_page")).toHaveLength(0);
+});
+
+test("ビルドを設定し、誤りがあれば保存しない", async () => {
+  handlers.app_settings = () => ({ revision: "known", config: formData, protectedEnv: [], configError: null });
+  handlers.save_app_settings = () => ({ saved: true, warnings: [] });
+  const saved = () => (calls("save_app_settings").at(-1)?.[1] as { draft: { config: AppSettings } }).draft.config.build;
+  const edit = async () => {
+    await click(button(row("apiアプリ"), "設定"));
+    return screen.getByRole("dialog");
+  };
+  await open();
+  let dialog = await edit();
+  fireEvent.change(within(dialog).getByLabelText("ビルドコマンド"), { target: { value: " ./gradlew bootJar " } });
+  fireEvent.change(within(dialog).getByLabelText("制限時間（秒）"), { target: { value: "3601" } });
+  await click(button(dialog, "保存"));
+  expect(within(dialog).getByRole("alert").textContent).toContain("1〜3600");
+  expect(calls("save_app_settings")).toHaveLength(0);
+  fireEvent.change(within(dialog).getByLabelText("制限時間（秒）"), { target: { value: "900" } });
+  await click(button(dialog, "保存"));
+  expect(saved()).toEqual({ command: "./gradlew bootJar", timeoutSeconds: 900, workingDirectory: null });
+
+  handlers.app_settings = () => ({
+    revision: "known",
+    config: { ...formData, build: { command: "mvn package", timeoutSeconds: 600, workingDirectory: "C:\\parent" } },
+    protectedEnv: [], configError: null,
+  });
+  dialog = await edit();
+  expect(within(dialog).getByLabelText<HTMLInputElement>("実行するフォルダ").value).toBe("C:\\parent");
+  fireEvent.change(within(dialog).getByLabelText("ビルドコマンド"), { target: { value: "" } });
+  await click(button(dialog, "保存"));
+  expect(saved()).toBeNull();
+});
+
 test("状態で絞り込む", async () => {
   await open();
   await click(screen.getByRole("button", { name: "異常終了 1" }));

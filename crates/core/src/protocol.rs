@@ -1,10 +1,10 @@
 //! 名前付きパイプ上でやり取りするメッセージ。1接続につき、JSON 1行の要求と応答を1回ずつ送る。
 
-use crate::apps::settings::SaveSettings;
+use crate::apps::{LaunchOptions, settings::SaveSettings};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 12;
+pub const PROTOCOL_VERSION: u32 = 13;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -21,8 +21,8 @@ pub enum Method {
     /// 登録したアプリを操作する。
     Start {
         id: String,
-        #[serde(default)]
-        allow_port_conflict: bool,
+        #[serde(flatten)]
+        options: LaunchOptions,
     },
     Stop {
         id: String,
@@ -30,8 +30,8 @@ pub enum Method {
     },
     Restart {
         id: String,
-        #[serde(default)]
-        allow_port_conflict: bool,
+        #[serde(flatten)]
+        options: LaunchOptions,
     },
     Status {
         id: String,
@@ -40,6 +40,9 @@ pub enum Method {
     Logs {
         id: String,
         lines: u16,
+        /// 起動ではなく、最新のビルドの出力を読む。
+        #[serde(default)]
+        build: bool,
     },
     /// 指定パスのGitワークツリー情報を調べる。
     InspectGit {

@@ -9,7 +9,7 @@ use std::{
 };
 
 use java_manager_core::{
-    apps::{AppState, AutoRestartStatus, Overview, Readiness},
+    apps::{AppState, AutoRestartStatus, LaunchOptions, Overview, Readiness},
     batch::{BatchResult, Operation, Options, Outcome, Target},
     client::{Client, ClientError},
     paths::Paths,
@@ -83,9 +83,11 @@ const OPERATIONS: [(&str, Operation); 3] = [
 
 fn available(operation: Operation, entry: &Entry) -> bool {
     match operation {
-        Operation::Start => entry.state != AppState::Running && !entry.config_error,
-        // 再起動を待っている間の停止は、予定の取りやめになる。
-        Operation::Stop => entry.state == AppState::Running || entry.is_waiting(),
+        Operation::Start => {
+            entry.state != AppState::Running && !entry.config_error && !entry.building
+        }
+        // ビルド中の停止は中止に、再起動を待っている間の停止は予定の取りやめになる。
+        Operation::Stop => entry.state == AppState::Running || entry.building || entry.is_waiting(),
         Operation::Restart => entry.state == AppState::Running && !entry.config_error,
     }
 }
@@ -115,6 +117,9 @@ struct Entry {
     readiness: Option<Readiness>,
     auto_restart: Option<AutoRestartStatus>,
     config_error: bool,
+    building: bool,
+    /// jarがまだないだけで、管理画面からビルドすれば起動できる。
+    unbuilt: bool,
 }
 
 impl Entry {
@@ -133,12 +138,14 @@ impl Entry {
     fn label(&self) -> String {
         let waiting = self.auto_restart.as_ref().filter(|plan| plan.is_waiting());
         let state = match self.state {
+            _ if self.building => "◌ ビルド中",
             AppState::Running => match self.readiness {
                 None => "● 実行中",
                 Some(Readiness::Starting) => "◌ 起動中・準備待ち",
                 Some(Readiness::Ready) => "● 稼働中",
                 Some(Readiness::TimedOut) => "▲ 準備未確認・時間切れ",
             },
+            AppState::Stopped if self.unbuilt => "○ 未ビルド",
             AppState::Stopped if self.config_error => "▲ 設定エラー",
             AppState::Stopped => "○ 停止",
             AppState::Failed => match waiting {
@@ -264,6 +271,8 @@ async fn read_overview(
                 readiness: app.status.readiness,
                 auto_restart: app.status.auto_restart.clone(),
                 config_error: app.config_error.is_some() || !app.registered,
+                building: app.status.building_since.is_some(),
+                unbuilt: app.can_build && app.config_error.is_some(),
             })
             .collect()
     });
@@ -324,9 +333,9 @@ fn run_app(app: &AppHandle, operation: Operation, id: &str) {
         let result = async {
             let client = Client::for_current_user()?;
             match operation {
-                Operation::Start => client.start(&id, false).await,
+                Operation::Start => client.start(&id, LaunchOptions::default()).await,
                 Operation::Stop => client.stop(&id, false).await,
-                Operation::Restart => client.restart(&id, false).await,
+                Operation::Restart => client.restart(&id, LaunchOptions::default()).await,
             }
         }
         .await;
@@ -738,6 +747,8 @@ mod tests {
             readiness: None,
             auto_restart: None,
             config_error: false,
+            building: false,
+            unbuilt: false,
         }
     }
 
@@ -791,6 +802,24 @@ mod tests {
         assert!(available(Operation::Stop, &waiting));
         assert!(available(Operation::Start, &waiting));
         assert!(!available(Operation::Stop, &exhausted));
+    }
+
+    #[test]
+    fn building_apps_can_only_be_stopped() {
+        let building = Entry {
+            building: true,
+            ..app("api", AppState::Failed)
+        };
+        assert_eq!(building.label(), "api（◌ ビルド中）");
+        assert!(available(Operation::Stop, &building));
+        assert!(!available(Operation::Start, &building));
+        assert!(!available(Operation::Restart, &building));
+        let unbuilt = Entry {
+            config_error: true,
+            unbuilt: true,
+            ..app("api", AppState::Stopped)
+        };
+        assert_eq!(unbuilt.label(), "api（○ 未ビルド）");
     }
 
     #[test]

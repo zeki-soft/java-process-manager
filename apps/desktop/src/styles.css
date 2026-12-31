@@ -643,6 +643,10 @@ pre {
   margin-left: 0.28rem;
 }
 
+.build-action {
+  margin-top: 0.28rem;
+}
+
 .state {
   white-space: nowrap;
 }
@@ -689,6 +693,7 @@ pre {
 }
 
 .state.busy::before,
+.state.building::before,
 .state.starting::before,
 .state.waiting::before {
   background: var(--busy);

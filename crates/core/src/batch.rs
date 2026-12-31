@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    apps::{AppOverview, AppState, AppStatus},
+    apps::{AppOverview, AppState, AppStatus, LaunchOptions},
     client::{Client, ClientError},
 };
 
@@ -139,10 +139,13 @@ impl Client {
                     }
                     match client.operate(operation, &app.status.id, options).await {
                         Ok(status) => (Outcome::Succeeded, Some(status), None),
-                        // 調べた後に、別の操作で起動していた。
+                        // 調べた後に、別の操作で起動やビルドを始めていた。
                         Err(error)
                             if operation == Operation::Start
-                                && error.code() == "already_running" =>
+                                && matches!(
+                                    error.code(),
+                                    "already_running" | "build_in_progress"
+                                ) =>
                         {
                             (Outcome::Skipped, None, None)
                         }
@@ -183,9 +186,13 @@ impl Client {
         id: &str,
         options: Options,
     ) -> Result<AppStatus, ClientError> {
+        let launch = LaunchOptions {
+            allow_port_conflict: options.allow_port_conflict,
+            build: false,
+        };
         let status = match operation {
-            Operation::Start => self.start(id, options.allow_port_conflict).await?,
-            Operation::Restart => self.restart(id, options.allow_port_conflict).await?,
+            Operation::Start => self.start(id, launch).await?,
+            Operation::Restart => self.restart(id, launch).await?,
             Operation::Stop => return self.stop(id, options.force).await,
         };
         if options.wait {
@@ -239,12 +246,14 @@ fn select(
 
 fn needs(operation: Operation, app: &AppOverview) -> bool {
     let running = app.status.state == AppState::Running;
+    let building = app.status.building_since.is_some();
     match operation {
-        Operation::Start => !running,
+        Operation::Start => !running && !building,
         Operation::Restart => running,
-        // 自動再起動を待っているアプリは、止めないと後から起動してくる。
+        // ビルド中や自動再起動を待っているアプリは、止めないと後から起動してくる。
         Operation::Stop => {
             running
+                || building
                 || app
                     .status
                     .auto_restart

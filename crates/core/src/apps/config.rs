@@ -10,7 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{AppError, readiness::HealthCheck, restart::AutoRestart, secret};
+use super::{AppError, build::Build, readiness::HealthCheck, restart::AutoRestart, secret};
 use crate::{git::GitConfig, paths::HOME_ENV, pipe::PIPE_ENV};
 
 const MAX_GROUP_CHARS: usize = 40;
@@ -49,12 +49,33 @@ pub struct AppConfig {
     /// 異常終了したときの自動再起動。省略時は再起動しない。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_restart: Option<AutoRestart>,
+    /// 頼まれたときに、起動の前に行うビルド。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<Build>,
 }
 
 impl AppConfig {
     /// 起動直前にだけ、保護された値を子プロセスの環境変数へ設定する。
     pub fn command(&self) -> Result<Command, AppError> {
-        let mut command = self.prepare_command()?;
+        self.with_secrets(self.prepare_command(false)?)
+    }
+
+    /// ビルドの後で起動できるはずかを、アプリを止める前に確かめる。
+    pub(super) fn check_before_build(&self) -> Result<&Build, AppError> {
+        let build = self.build.as_ref().ok_or_else(|| {
+            AppError::new(
+                "build_not_configured",
+                format!(
+                    "アプリ「{}」にはビルドのコマンドが設定されていません",
+                    self.id
+                ),
+            )
+        })?;
+        self.with_secrets(self.prepare_command(true)?)?;
+        Ok(build)
+    }
+
+    fn with_secrets(&self, mut command: Command) -> Result<Command, AppError> {
         for (key, encrypted) in &self.secret_env {
             let error = || {
                 AppError::new(
@@ -75,7 +96,9 @@ impl AppConfig {
     }
 
     /// 設定の検証や一覧表示は機密値を復号せずに行う。
-    pub(super) fn prepare_command(&self) -> Result<Command, AppError> {
+    ///
+    /// `before_build` なら、ビルドで作られるjarがまだなくてもよい。
+    pub(super) fn prepare_command(&self, before_build: bool) -> Result<Command, AppError> {
         let invalid = |message: String| invalid(format!("アプリ「{}」: {message}", self.id));
         if !self.secret_env.is_empty() {
             self.validate_environment()?;
@@ -102,6 +125,9 @@ impl AppConfig {
         }
         if let Some(policy) = &self.auto_restart {
             policy.validate().map_err(invalid)?;
+        }
+        if let Some(build) = &self.build {
+            build.validate().map_err(invalid)?;
         }
         let directory = &self.working_directory;
         if !directory.is_absolute() || !directory.is_dir() {
@@ -144,7 +170,7 @@ impl AppConfig {
         match (&self.jar, &self.main_class) {
             (Some(jar), None) if self.classpath.is_empty() => {
                 let path = directory.join(jar);
-                if !path.is_file() {
+                if !before_build && !path.is_file() {
                     return Err(invalid(format!("jarが見つかりません: {}", path.display())));
                 }
                 command.arg("-jar").arg(jar);
@@ -191,6 +217,8 @@ pub struct Summary {
     pub git: Option<GitConfig>,
     /// この登録では起動できない理由。
     pub error: Option<String>,
+    /// ビルドしてから起動できるか。jarがまだないだけなら、`error` があっても `true`。
+    pub can_build: bool,
 }
 
 /// すべての登録を、書かれた順に返す。2つ目は、どのアプリのものか分からない誤り。
@@ -209,10 +237,12 @@ pub fn summaries(file: &Path) -> Result<(Vec<Summary>, Option<String>), AppError
         }
         let text = |key: &str| entry[key].as_str().map(str::to_owned);
         let parsed = lookup(file, &entries, id);
-        let (ports, git, error) = match parsed {
+        let (ports, git, error, can_build) = match parsed {
             Ok(config) => {
-                let error = config.prepare_command().err().map(|e| e.message);
-                (config.ports, config.git, error)
+                let error = config.prepare_command(false).err().map(|e| e.message);
+                let can_build = config.build.is_some()
+                    && (error.is_none() || config.prepare_command(true).is_ok());
+                (config.ports, config.git, error, can_build)
             }
             Err(e) => {
                 let ports = entry["ports"]
@@ -225,7 +255,7 @@ pub fn summaries(file: &Path) -> Result<(Vec<Summary>, Option<String>), AppError
                     })
                     .unwrap_or_default();
                 let git = serde_json::from_value::<GitConfig>(entry["git"].clone()).ok();
-                (ports, git, Some(e.message))
+                (ports, git, Some(e.message), false)
             }
         };
         result.push(Summary {
@@ -235,6 +265,7 @@ pub fn summaries(file: &Path) -> Result<(Vec<Summary>, Option<String>), AppError
             ports,
             git,
             error,
+            can_build,
             id: id.to_owned(),
         });
     }

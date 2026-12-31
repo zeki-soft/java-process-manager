@@ -1,14 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import { type AppOverview, type LogPage, type LogRun, type LogStream, logPage, logRuns, saveLogText, toBackendError } from "./backend";
+import { BUILD_RUN, latestRun } from "./build";
 import { LogConsole, LogSearchBar, useLogSearch } from "./LogView";
 
 const runTime = new Intl.DateTimeFormat("ja-JP", { dateStyle: "short", timeStyle: "medium" });
 
-export function LogDialog({ app, onClose }: { app: AppOverview; onClose: () => void }) {
+type Props = {
+  app: AppOverview;
+  /** 最新のビルドの出力を開く。 */
+  build?: boolean;
+  onClose: () => void;
+};
+
+export function LogDialog({ app, build, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const viewport = useRef<HTMLPreElement>(null);
   const [runs, setRuns] = useState<LogRun[] | null>(null);
-  const [run, setRun] = useState("");
+  const [run, setRun] = useState(build ? BUILD_RUN : "");
   const [stream, setStream] = useState<LogStream>("stdout");
   const [part, setPart] = useState<number | null>(null);
   const [end, setEnd] = useState<number | null>(null);
@@ -16,7 +24,8 @@ export function LogDialog({ app, onClose }: { app: AppOverview; onClose: () => v
   const [error, setError] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const live = run === "" && part === null && end === null;
+  const isBuild = run === BUILD_RUN;
+  const live = (run === "" || isBuild) && part === null && end === null;
   const search = useLogSearch(page?.text ?? "");
 
   useEffect(() => { dialog.current?.showModal(); }, []);
@@ -29,7 +38,7 @@ export function LogDialog({ app, onClose }: { app: AppOverview; onClose: () => v
         const list = await logRuns(app.id);
         if (!active) return;
         setRuns(list);
-        const id = run || list[0]?.id;
+        const id = run || latestRun(list);
         if (run && !list.some((item) => item.id === run)) {
           throw new Error("選んだ履歴は保存期間または容量の上限に達して削除されました。");
         }
@@ -89,12 +98,13 @@ export function LogDialog({ app, onClose }: { app: AppOverview; onClose: () => v
               <option value="">最新の起動を追尾</option>
               {runs?.map((item) => (
                 <option key={item.id} value={item.id}>
-                  {item.startedAt ? runTime.format(new Date(item.startedAt)) : "更新前のログ"}
+                  {item.startedAt ? runTime.format(new Date(item.startedAt)) : item.id === BUILD_RUN ? "最新のビルド" : "更新前のログ"}
                 </option>
               ))}
             </select>
           </label>
-          <div className="segmented" role="group" aria-label="出力の種類">
+          {/* ビルドの出力は1つにまとめてある。 */}
+          {!isBuild && <div className="segmented" role="group" aria-label="出力の種類">
             {(["stdout", "stderr"] as const).map((value) => (
               <button key={value} type="button" aria-pressed={stream === value} onClick={() => {
                 if (stream === value) return;
@@ -106,13 +116,13 @@ export function LogDialog({ app, onClose }: { app: AppOverview; onClose: () => v
                 {value === "stdout" ? "標準出力 (stdout)" : "標準エラー (stderr)"}
               </button>
             ))}
-          </div>
+          </div>}
           <label>
             ファイル
             <select value={part ?? ""} onChange={(event) => {
               const value = event.target.value;
               setPart(value === "" ? null : Number(value));
-              if (!run && runs?.[0] && value !== "") setRun(runs[0].id);
+              if (!run && value !== "") setRun(latestRun(runs) ?? "");
               setEnd(null);
               resetPage();
             }}>
@@ -137,13 +147,13 @@ export function LogDialog({ app, onClose }: { app: AppOverview; onClose: () => v
             follow={live}
           />
         ) : !error && (
-          <p className="console-output empty">{!runs || (runs.length > 0 && !page) ? "読み込み中…" : "この出力のログはありません。"}</p>
+          <p className="console-output empty">{!runs || ((run || latestRun(runs)) && !page) ? "読み込み中…" : "この出力のログはありません。"}</p>
         )}
       </div>
       <div className="dialog-footer log-footer">
         <div className="log-pager">
           <button type="button" disabled={!page?.start || !!error} onClick={() => {
-            if (!run && runs?.[0]) setRun(runs[0].id);
+            if (!run) setRun(latestRun(runs) ?? "");
             setEnd(page?.start ?? null);
             resetPage();
           }}>このファイルの前のページ</button>
