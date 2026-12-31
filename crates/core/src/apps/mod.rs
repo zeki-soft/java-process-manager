@@ -201,6 +201,9 @@ pub struct AppOverview {
     pub open_urls: Vec<Link>,
 }
 
+/// `port_conflict` の文の始まり。続けて、重複の相手を1行ずつ示す。
+pub const PORT_CONFLICT_SUMMARY: &str = "起動前にポートの重複を検出しました";
+
 /// アプリの管理。常駐プロセスに1つだけ置く。
 ///
 /// 終了は、問い合わせのたびと `supervise` でハンドルを見て確かめる。ハンドルを持つ限り、
@@ -1048,10 +1051,7 @@ impl Manager {
         } else {
             Err(AppError::new(
                 "port_conflict",
-                format!(
-                    "起動前にポートの重複を検出しました:\n{}",
-                    conflicts.join("\n")
-                ),
+                format!("{PORT_CONFLICT_SUMMARY}:\n{}", conflicts.join("\n")),
             ))
         }
     }

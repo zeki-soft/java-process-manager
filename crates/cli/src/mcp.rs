@@ -12,7 +12,7 @@ use std::{
 
 use clap::Args;
 use java_manager_core::{
-    apps::{AppStatus, LaunchOptions, is_valid_id},
+    apps::{AppStatus, LaunchOptions, PORT_CONFLICT_SUMMARY, is_valid_id},
     client::{Client, ClientError},
     launch,
     logs::{Level, LogQuery, MAX_CONTEXT_LINES, MAX_MATCHES, MAX_TAIL_LINES, Stream},
@@ -38,6 +38,8 @@ pub struct McpArgs {
     pub allow_apps: Vec<String>,
 }
 
+const HIDDEN_CONFLICT: &str = "予定ポートが、ほかのアプリかプロセスと重複しています";
+
 #[derive(Debug, Clone)]
 struct Policy {
     read_only: bool,
@@ -52,6 +54,7 @@ impl Policy {
             allowed.insert(id.to_ascii_lowercase());
         }
         if let Some(raw) = env_allow {
+            let mut named = false;
             for item in raw.split(',') {
                 let id = item.trim();
                 if id.is_empty() {
@@ -63,6 +66,13 @@ impl Policy {
                     ));
                 }
                 allowed.insert(id.to_ascii_lowercase());
+                named = true;
+            }
+            // 変数の展開に失敗したときなどに、制限なしで動かさない。
+            if !named {
+                return Err(format!(
+                    "{ALLOW_APPS_ENV} にアプリIDがありません。すべてのアプリを許可するときは、環境変数を設定しないでください"
+                ));
             }
         }
         Ok(Self {
@@ -76,10 +86,42 @@ impl Policy {
             .as_ref()
             .is_none_or(|allowed| allowed.contains(&id.to_ascii_lowercase()))
     }
+
+    /// 許可していないアプリのIDやPIDが入る文を、一般的な文に置き換える。
+    fn redact(&self, status: &mut AppStatus) {
+        let reason = status
+            .auto_restart
+            .as_mut()
+            .and_then(|plan| plan.last_error.as_mut());
+        if let Some(reason) = reason
+            && self.allowed_apps.is_some()
+            && reason.starts_with(PORT_CONFLICT_SUMMARY)
+        {
+            *reason = HIDDEN_CONFLICT.to_owned();
+        }
+    }
+
+    fn status(&self, mut status: AppStatus) -> Value {
+        self.redact(&mut status);
+        tool_ok(json!(status))
+    }
+
+    fn failure(&self, error: ClientError) -> Value {
+        let code = error.code();
+        let message = match code {
+            _ if self.allowed_apps.is_none() => error.to_string(),
+            "port_conflict" => HIDDEN_CONFLICT.to_owned(),
+            "app_not_found" => {
+                "指定したアプリは登録されていません。IDは大文字と小文字も区別します".to_owned()
+            }
+            _ => error.to_string(),
+        };
+        tool_error(code, &message, None)
+    }
 }
 
 pub async fn serve(args: McpArgs) -> ExitCode {
-    let env_allow = env::var(ALLOW_APPS_ENV).ok();
+    let env_allow = env::var_os(ALLOW_APPS_ENV).map(|value| value.to_string_lossy().into_owned());
     let policy = match Policy::from_args(args, env_allow.as_deref()) {
         Ok(policy) => policy,
         Err(message) => {
@@ -684,10 +726,16 @@ async fn call_list(arguments: Value, client: &Client, policy: &Policy) -> Value 
                         .apps
                         .retain(|app| policy.is_app_allowed(&app.status.id));
                     overview.external.clear();
+                    for app in &mut overview.apps {
+                        policy.redact(&mut app.status);
+                        if !app.port_warnings.is_empty() {
+                            app.port_warnings = vec![HIDDEN_CONFLICT.to_owned()];
+                        }
+                    }
                 }
                 tool_ok(json!(overview))
             }
-            Err(error) => from_client_error(error),
+            Err(error) => policy.failure(error),
         }
     } else {
         match client.list().await {
@@ -702,7 +750,7 @@ async fn call_list(arguments: Value, client: &Client, policy: &Policy) -> Value 
                 }
                 tool_ok(json!(list))
             }
-            Err(error) => from_client_error(error),
+            Err(error) => policy.failure(error),
         }
     }
 }
@@ -719,8 +767,8 @@ async fn call_status(arguments: Value, client: &Client, policy: &Policy) -> Valu
         return error;
     }
     match client.status(&args.app_id).await {
-        Ok(status) => tool_ok(json!(status)),
-        Err(error) => from_client_error(error),
+        Ok(status) => policy.status(status),
+        Err(error) => policy.failure(error),
     }
 }
 
@@ -736,7 +784,7 @@ async fn call_start(arguments: Value, client: &Client, policy: &Policy) -> Value
         return error;
     }
     let started = client.start(&args.app_id, args.options()).await;
-    launched(started, client, args.wait_until_ready).await
+    launched(started, client, policy, args.wait_until_ready).await
 }
 
 async fn call_stop(arguments: Value, client: &Client, policy: &Policy) -> Value {
@@ -751,7 +799,10 @@ async fn call_stop(arguments: Value, client: &Client, policy: &Policy) -> Value 
         return error;
     }
     if !args.confirm {
-        let current = client.status(&args.app_id).await.ok();
+        let mut current = client.status(&args.app_id).await.ok();
+        if let Some(status) = current.as_mut() {
+            policy.redact(status);
+        }
         let mode = if args.force { "強制終了" } else { "停止" };
         let details = current.map(|status| json!({ "status": status }));
         return tool_error(
@@ -764,8 +815,8 @@ async fn call_stop(arguments: Value, client: &Client, policy: &Policy) -> Value 
         );
     }
     match client.stop(&args.app_id, args.force).await {
-        Ok(status) => tool_ok(json!(status)),
-        Err(error) => from_client_error(error),
+        Ok(status) => policy.status(status),
+        Err(error) => policy.failure(error),
     }
 }
 
@@ -781,17 +832,22 @@ async fn call_restart(arguments: Value, client: &Client, policy: &Policy) -> Val
         return error;
     }
     let started = client.restart(&args.app_id, args.options()).await;
-    launched(started, client, args.wait_until_ready).await
+    launched(started, client, policy, args.wait_until_ready).await
 }
 
-async fn launched(started: Result<AppStatus, ClientError>, client: &Client, wait: bool) -> Value {
+async fn launched(
+    started: Result<AppStatus, ClientError>,
+    client: &Client,
+    policy: &Policy,
+    wait: bool,
+) -> Value {
     let result = match started {
         Ok(status) if wait => client.wait_until_ready(status).await,
         result => result,
     };
     match result {
-        Ok(status) => tool_ok(json!(status)),
-        Err(error) => from_client_error(error),
+        Ok(status) => policy.status(status),
+        Err(error) => policy.failure(error),
     }
 }
 
@@ -815,7 +871,7 @@ async fn call_logs(arguments: Value, client: &Client, policy: &Policy) -> Value 
     }
     match client.logs(&args.app_id, args.tail).await {
         Ok(logs) => untrusted(json!(logs)),
-        Err(error) => from_client_error(error),
+        Err(error) => policy.failure(error),
     }
 }
 
@@ -848,7 +904,7 @@ async fn call_search_logs(arguments: Value, client: &Client, policy: &Policy) ->
     }
     match client.search_logs(&args.app_id, query).await {
         Ok(matches) => untrusted(json!(matches)),
-        Err(error) => from_client_error(error),
+        Err(error) => policy.failure(error),
     }
 }
 
@@ -885,7 +941,7 @@ async fn call_set_process_name(arguments: Value, client: &Client, policy: &Polic
     if policy.allowed_apps.is_some() {
         let processes = match client.list().await {
             Ok(list) => list.processes,
-            Err(error) => return from_client_error(error),
+            Err(error) => return policy.failure(error),
         };
         let allowed = processes
             .iter()
@@ -905,7 +961,7 @@ async fn call_set_process_name(arguments: Value, client: &Client, policy: &Polic
     }
     match client.set_process_name(args.pid, args.name).await {
         Ok(result) => tool_ok(json!(result)),
-        Err(error) => from_client_error(error),
+        Err(error) => policy.failure(error),
     }
 }
 
@@ -1053,6 +1109,17 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("../bad"));
+        // 制限するつもりで値が空になっていたら、すべてを許可せずに断る。
+        for empty in ["", " ", " , ,"] {
+            for allow_apps in [vec![], vec!["app".to_owned()]] {
+                let args = McpArgs {
+                    read_only: false,
+                    allow_apps,
+                };
+                let err = Policy::from_args(args, Some(empty)).unwrap_err();
+                assert!(err.contains(ALLOW_APPS_ENV), "{err}");
+            }
+        }
     }
 
     #[test]
