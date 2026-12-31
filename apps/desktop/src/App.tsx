@@ -13,6 +13,7 @@ import {
 import { ExternalTable } from "./ExternalTable";
 import { LogDialog } from "./LogDialog";
 import { LogPreviewPane } from "./LogPreviewPane";
+import { McpDialog } from "./McpDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { useOverview } from "./useOverview";
 
@@ -26,6 +27,7 @@ export default function App() {
   const { overview, load, updatedAt, connection, refresh, connect } = useOverview();
   const [logApp, setLogApp] = useState<{ app: AppOverview; build?: boolean } | null>(null);
   const [settings, setSettings] = useState<{ app: AppOverview | null } | null>(null);
+  const [mcpOpen, setMcpOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewHeight, setPreviewHeight] = useState(230);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -147,6 +149,9 @@ export default function App() {
             onClick={() => void runUpdateCheck()}
           >
             {updateChecking ? "更新を確認中…" : "更新を確認"}
+          </button>
+          <button type="button" className="btn-ghost" onClick={() => setMcpOpen(true)}>
+            MCP接続…
           </button>
           <button
             type="button"
@@ -319,6 +324,7 @@ export default function App() {
       )}
 
       {logApp && <LogDialog app={logApp.app} build={logApp.build} onClose={() => setLogApp(null)} />}
+      {mcpOpen && <McpDialog apps={apps} onClose={() => setMcpOpen(false)} />}
       {settings && <SettingsDialog app={settings.app} groups={groupsOf(apps)} onClose={() => setSettings(null)} onSaved={() => {
         setSettings(null);
         void refresh();

@@ -1017,6 +1017,55 @@ test("ログのフォルダを開き、開けなければ理由を示す", async
   expect(within(dialog).getByText("ログのフォルダは、まだ作られていません")).toBeTruthy();
 });
 
+test("MCPの接続設定を選んでコピーする", async () => {
+  const path = "C:\\Java Process Manager\\java-manager.exe";
+  handlers.mcp_server_path = () => path;
+  const writeText = vi.fn(async (_text: string) => {});
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  await open();
+  await click(screen.getByRole("button", { name: "MCP接続…" }));
+  const dialog = screen.getByRole("dialog");
+  const copy = button(dialog, "コピー");
+  await click(copy);
+  expect(writeText).toHaveBeenLastCalledWith(`claude mcp add --scope user java-process-manager -- "${path}" mcp`);
+  expect(within(dialog).getByRole("status").textContent).toBe("コピーしました。");
+
+  // 選び直したら、前の結果を示さない。
+  await click(button(dialog, "参照だけ"));
+  expect(within(dialog).queryByRole("status")).toBeNull();
+  await click(button(dialog, "選んだアプリだけ"));
+  expect(copy.disabled).toBe(true);
+  expect(within(dialog).getByText("許可するアプリを選んでください。")).toBeTruthy();
+  await click(within(dialog).getByRole("checkbox", { name: /batchアプリ/ }));
+  await click(within(dialog).getByRole("checkbox", { name: /apiアプリ/ }));
+  await click(button(dialog, "Codex (config.toml)"));
+  expect(within(dialog).getByLabelText("設定の文").textContent).toContain(
+    'args = ["mcp", "--read-only", "--allow-app", "api", "--allow-app", "batch"]',
+  );
+
+  // 登録が消えたアプリは含めない。
+  data = { ...data, apps: data.apps.filter((item) => item.id === "admin") };
+  await advance(2000);
+  expect(copy.disabled).toBe(true);
+
+  await click(button(dialog, "すべて"));
+  writeText.mockRejectedValueOnce(new Error("denied"));
+  await click(copy);
+  expect(within(dialog).getByRole("status").textContent).toContain("コピーできませんでした");
+  vi.unstubAllGlobals();
+});
+
+test("MCPの実行ファイルが見つからなければ、理由を示してコピーさせない", async () => {
+  handlers.mcp_server_path = () => {
+    throw { code: "cli_not_found", message: "java-manager.exe が見つかりません" };
+  };
+  await open();
+  await click(screen.getByRole("button", { name: "MCP接続…" }));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByRole("alert").textContent).toContain("見つかりません");
+  expect(button(dialog, "コピー").disabled).toBe(true);
+});
+
 test("トレイで失敗した停止の理由を表示し、画面から強制終了できる", async () => {
   data.trayErrors = { api: { code: "stop_timeout", message: "トレイから停止できませんでした" } };
   handlers.stop_app = () => {

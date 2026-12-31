@@ -234,6 +234,8 @@ export const searchLog = (id: string, run: string, stream: LogStream, filter: Lo
 /** `run` がなければ、アプリのログ全体の置き場所を開く。 */
 export const openLogFolder = (id: string, run: string | null) => invoke("open_log_folder", { id, run });
 export const saveLogText = (text: string) => invoke<boolean>("save_log_text", { text });
+/** MCPの設定に書く、`java-manager.exe` の場所。 */
+export const mcpServerPath = () => invoke<string>("mcp_server_path");
 /** 起動時刻は、確認した相手と同じかの照合に使う。 */
 export const stopExternal = (pid: number, startedAt: string) =>
   invoke("stop_external", { pid, startedAt });

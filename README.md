@@ -282,6 +282,12 @@ npm run build:installer
 - 結果は出力ごとに `matchedLines`（一致した行の総数）、`truncated`（省いた行があるか）、`blocks` で返します。`blocks` は連続する行のまとまりで、`startLine`（最初の行番号）、`matchLines`（一致した行の番号）、`lines`（本文）が入ります。行番号は、残っている最も古い行を1とします。
 - 本文は合計32KBまで、1行は1,000文字までです。長い行は一致箇所の周辺だけを返します。色のコードは除きます。
 
+### 接続設定をコピーする
+
+管理画面の「MCP接続…」で、実際の `java-manager.exe` のパスが入った設定をコピーできます。Claude Code（コマンドか `.mcp.json`）とCodex（`config.toml`）に対応しています。「参照だけ」にすると `--read-only`、「選んだアプリだけ」にすると `--allow-app` が付きます。管理画面を別のフォルダへ移したら、設定を入れ直してください。
+
+手で書く場合は、次の例を参考にしてください。
+
 ### Codex の接続設定例
 
 `%USERPROFILE%\.codex\config.toml` に追加します。`java-manager.exe` と同じフォルダに `java-managerd.exe` を置いてください。
@@ -301,8 +307,10 @@ args = ["mcp"]
 コマンドで追加する場合:
 
 ```powershell
-claude mcp add java-process-manager -- C:\path\to\java-manager.exe mcp
+claude mcp add --scope user java-process-manager -- "C:\path\to\java-manager.exe" mcp
 ```
+
+`--scope user` を付けないと、実行したフォルダだけの設定になります。パスに空白が入る場合があるので、引用符で囲んでください。
 
 プロジェクトの `.mcp.json` に書く場合:
 
