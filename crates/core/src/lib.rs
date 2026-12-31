@@ -1,6 +1,7 @@
 //! GUI・CLI・常駐プロセスが共有する管理機能。
 
 pub mod apps;
+pub mod batch;
 pub mod client;
 pub mod git;
 pub mod java;

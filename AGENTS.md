@@ -11,6 +11,8 @@ Windowsのワークスペースでは、ビルド済みの `target/release/java-
 - 停止中も含めて登録を探すには `list --all --json` の `apps[].id` を使います。実行中のJavaだけを調べるには `list --json` を使います。
 - 登録したアプリを操作するときは `start <app-id>`、`stop <app-id>`、`restart <app-id>` を使います。予定ポートの重複を検出すると `port_conflict` で起動を止めます（意図的に続行する場合は `--allow-port-conflict`）。操作後は返された `state`、`workingDirectory`、`git`、`orphanedWorktree` や `status <app-id> --json` で状態を確認できます。
 - 起動完了まで待つには `start <app-id> --wait`（`restart` も同じ）を使います。アプリに `healthCheck` の設定が必要です。`readiness` が `ready` になれば成功で、時間切れは `ready_timeout`（アプリは動き続けます）、準備前の終了は `app_start_failed` です。
+- 複数のアプリは `start --group <名前>`、`stop --group <名前>`、`restart --group <名前>` でまとめて操作できます。グループの名前は `list --all --json` の `apps[].group` で確認します。`--all` は、ほかの作業で使っているアプリも対象にするため、利用者に頼まれたときだけ使ってください。
+- 一括操作は一部が失敗しても続きます。1つでも失敗すると終了コード `1` と `partial_failure` になり、同じJSONの `results[]` の `outcome` と `error` でアプリごとの結果が分かります。
 - `autoRestart.nextRetryAt` が入っているアプリは、異常終了して自動再起動を待っています（`state` は `failed`）。取りやめるには `stop <app-id>` を使います。`autoRestart.exhausted` が `true` なら上限まで失敗しており、もう再起動しません。
 - `--json` を付けると、標準出力にJSONが1件返ります。終了コード `0` は成功、`1` は操作の失敗、`2` は引数の誤りです。失敗の分岐には安定した `error.code` を使います。
 - 通常の `stop` は正常終了を頼みます。強制終了には明示的に `--force` を使います。外部起動のJavaを停止する `stop --pid` は強制終了で、JSONモードでは `--yes` が必要です。

@@ -3,6 +3,7 @@
 use chrono::{DateTime, Local, Utc};
 use java_manager_core::{
     apps::{AppState, AppStatus, Overview, Readiness, StopReason},
+    batch::{BatchResult, Outcome},
     java::{JavaProcess, ProcessList},
     logs::LogTail,
 };
@@ -43,6 +44,9 @@ pub fn overview(overview: &Overview) -> String {
     }
     for app in &overview.apps {
         lines.push(status(&app.status));
+        if let Some(group) = &app.group {
+            lines.push(format!("  グループ:   {}", printable(group)));
+        }
         if let Some(error) = &app.config_error {
             lines.push(format!("  設定エラー: {}", message(error)));
         }
@@ -58,6 +62,33 @@ pub fn overview(overview: &Overview) -> String {
     }
     if let Some(note) = unreadable(overview.unreadable_count) {
         lines.push(note);
+    }
+    lines.join("\n")
+}
+
+pub fn batch(result: &BatchResult) -> String {
+    let mut lines = vec![format!(
+        "一括{}: {}",
+        result.operation.label(),
+        result.summary()
+    )];
+    for app in &result.results {
+        let outcome = match app.outcome {
+            Outcome::Succeeded => "成功",
+            Outcome::Skipped => "対象外",
+            Outcome::Failed => "失敗",
+        };
+        let detail = match (&app.status, &app.error) {
+            (Some(status), _) => headline(status),
+            (None, Some(error)) => format!(
+                "{}（{}）: {}",
+                printable(&app.name),
+                app.id,
+                message(&error.message).replace('\n', "\n    ")
+            ),
+            (None, None) => format!("{}（{}）: 既に実行中です", printable(&app.name), app.id),
+        };
+        lines.push(format!("  [{outcome}] {detail}"));
     }
     lines.join("\n")
 }
@@ -125,7 +156,8 @@ fn table(processes: &[JavaProcess]) -> String {
     lines.join("\n")
 }
 
-pub fn status(status: &AppStatus) -> String {
+/// 名前と状態だけの1行。
+fn headline(status: &AppStatus) -> String {
     let state = match status.state {
         AppState::Running => format!(
             "{}PID {}、起動 {}）",
@@ -176,7 +208,11 @@ pub fn status(status: &AppStatus) -> String {
         }
         _ => printable(&status.name),
     };
-    let mut lines = vec![format!("{title}（{}）: {state}", status.id)];
+    format!("{title}（{}）: {state}", status.id)
+}
+
+pub fn status(status: &AppStatus) -> String {
+    let mut lines = vec![headline(status)];
     if let Some(restart) = &status.auto_restart {
         if status.state == AppState::Running {
             lines.push(format!(

@@ -42,6 +42,7 @@ export type AppOverview = {
   name: string;
   displayName?: string | null;
   registered?: boolean;
+  group?: string;
   state: "running" | "stopped" | "failed";
   /** 起動完了の確認結果。確認方法の設定がないか、動いていなければない。 */
   readiness?: "starting" | "ready" | "timedOut";
@@ -84,6 +85,22 @@ export type Overview = {
 
 export type BackendError = { code: string; message: string };
 
+export type BatchOperation = "start" | "stop" | "restart";
+
+export type BatchResult = {
+  operation: BatchOperation;
+  group: string | null;
+  succeeded: number;
+  skipped: number;
+  failed: number;
+  results: {
+    id: string;
+    name: string;
+    outcome: "succeeded" | "skipped" | "failed";
+    error?: BackendError;
+  }[];
+};
+
 export type UpdateCheckResult =
   | {
       status: "available";
@@ -104,6 +121,7 @@ export type AutoRestart = { maxRetries: number; delaySeconds: number };
 export type AppSettings = {
   id: string;
   name: string | null;
+  group?: string | null;
   jdk: string | null;
   jar: string | null;
   classpath: string[];
@@ -155,6 +173,9 @@ export const startApp = (id: string, allowPortConflict = false) =>
 export const stopApp = (id: string, force: boolean) => invoke("stop_app", { id, force });
 export const restartApp = (id: string, allowPortConflict = false) =>
   invoke("restart_app", allowPortConflict ? { id, allowPortConflict } : { id });
+/** グループまたは全体（`null`）のアプリをまとめて操作する。 */
+export const batchApps = (operation: BatchOperation, group: string | null) =>
+  invoke<BatchResult>("batch_apps", { operation, group });
 export const inspectGit = (path: string) => invoke<GitInspection>("inspect_git", { path });
 export const appSettings = (id: string | null) => invoke<SettingsView>("app_settings", { id });
 export const saveAppSettings = (draft: SettingsChange) =>

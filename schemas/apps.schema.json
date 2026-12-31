@@ -23,6 +23,13 @@
           "description": "アプリを識別するID。大文字と小文字だけが違うIDも重複として扱います。"
         },
         "name": { "type": ["string", "null"] },
+        "group": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^\\S(.*\\S)?$",
+          "description": "一覧でまとめて表示し、一括で起動・停止・再起動するためのグループ。大文字と小文字は区別します。"
+        },
         "jdk": {
           "type": ["string", "null"],
           "description": "JDKまたはJREのフォルダの絶対パス。省略時はJAVA_HOMEとPATHを検索します。"

@@ -1,5 +1,9 @@
-import { type ReactNode, useState } from "react";
-import { type AppOverview, type BackendError, gitLabel, restartApp, startApp, stopApp, toBackendError } from "./backend";
+import { Fragment, type ReactNode, useState } from "react";
+import {
+  type AppOverview, type BackendError, type BatchOperation,
+  batchApps, gitLabel, restartApp, startApp, stopApp, toBackendError,
+} from "./backend";
+import { BATCH_LABELS, BatchButtons, BatchConfirm, batchTargets, groupsOf } from "./Batch";
 import { appState, formatClock, formatExitCode, formatPorts, formatTime, restartNote } from "./format";
 
 const FILTERS = [
@@ -10,6 +14,10 @@ const FILTERS = [
 ] as const;
 /** まだ動いていることを前提にした失敗。終了したら当てはまらない。 */
 const STOP_FAILURES = ["stop_timeout", "stop_failed"];
+const ALL_GROUPS = "all";
+const UNGROUPED = "none";
+/** グループの名前が、上の2つと同じでも区別できるようにする。 */
+const groupKey = (group: string | undefined) => (group ? `group:${group}` : UNGROUPED);
 
 type Props = {
   apps: AppOverview[];
@@ -42,6 +50,10 @@ export function AppTable({
   const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>("all");
   const [pending, setPending] = useState<Record<string, string | undefined>>({});
   const [failures, setFailures] = useState<Record<string, FailureState | undefined>>({});
+  const [groupFilter, setGroupFilter] = useState(ALL_GROUPS);
+  const [batching, setBatching] = useState(false);
+  const [batchNotice, setBatchNotice] = useState<{ text: string; failed: boolean } | null>(null);
+  const [confirming, setConfirming] = useState<BatchOperation | null>(null);
 
   const run = async (
     id: string,
@@ -61,6 +73,37 @@ export function AppTable({
     setPending((all) => ({ ...all, [id]: undefined }));
   };
 
+  const runBatch = async (operation: BatchOperation, group: string | null) => {
+    const label = BATCH_LABELS[operation];
+    const title = `${group ?? "全体"}の${label}`;
+    const ids = batchTargets(apps, operation, group).map((app) => app.id);
+    const forTargets = <T,>(value: T) => Object.fromEntries(ids.map((id) => [id, value]));
+    setConfirming(null);
+    setBatchNotice(null);
+    setBatching(true);
+    setPending((all) => ({ ...all, ...forTargets(`${label}中…`) }));
+    setFailures((all) => ({ ...all, ...forTargets(undefined) }));
+    try {
+      const result = await batchApps(operation, group);
+      const failed = result.results.filter((item) => item.outcome === "failed");
+      setFailures((all) => ({
+        ...all,
+        ...Object.fromEntries(failed.map(({ id, error }) => [id, error && { error, action: operation }])),
+      }));
+      // 絞り込みで行が隠れていても、どのアプリが失敗したかが分かるようにする。
+      const names = failed.length > 0 ? `（${failed.map((item) => item.name).join("、")}）` : "";
+      setBatchNotice({
+        text: `${title}: 成功${result.succeeded}、対象外${result.skipped}、失敗${result.failed}${names}`,
+        failed: failed.length > 0,
+      });
+    } catch (error) {
+      setBatchNotice({ text: `${title}: ${toBackendError(error).message}`, failed: true });
+    }
+    await refresh();
+    setPending((all) => ({ ...all, ...forTargets(undefined) }));
+    setBatching(false);
+  };
+
   if (apps.length === 0) {
     return (
       <div className="box empty">
@@ -70,21 +113,80 @@ export function AppTable({
     );
   }
 
-  const shown = apps.filter((app) => filter === "all" || app.state === filter);
+  const groups = groupsOf(apps);
+  const keys = groups.map(groupKey);
+  if (groups.length > 0 && apps.some((app) => !app.group)) keys.push(UNGROUPED);
+  // 選んだグループがなくなったら、すべてを表示する。
+  const selectedGroup = keys.includes(groupFilter) ? groupFilter : ALL_GROUPS;
+  const inGroup = apps.filter((app) => selectedGroup === ALL_GROUPS || groupKey(app.group) === selectedGroup);
+  const shown = inGroup.filter((app) => filter === "all" || app.state === filter);
+  const sections = groups.length === 0
+    ? [{ group: undefined, members: shown }]
+    : [...groups, undefined]
+        .map((group) => ({ group, members: shown.filter((app) => groupKey(app.group) === groupKey(group)) }))
+        .filter(({ members }) => members.length > 0);
+
+  const renderRow = (app: AppOverview) => {
+    const localFailure = failures[app.id];
+    const trayError = trayErrors?.[app.id];
+    const failure = pending[app.id]
+      ? undefined
+      : trayError
+        ? { error: trayError, action: app.state === "running" ? "restart" as const : "start" as const }
+        : localFailure;
+    return (
+      <AppRow
+        key={app.id}
+        app={app}
+        selected={selectedId === app.id}
+        pending={pending[app.id]}
+        failure={failure}
+        disabled={disabled}
+        onSelect={() => onSelect?.(app.id)}
+        showLogs={() => showLogs(app)}
+        showSettings={() => showSettings(app)}
+        run={(label, action, operation) => void run(app.id, label, action, operation)}
+      />
+    );
+  };
   return (
     <>
-      <div className="filters segmented" role="group" aria-label="状態で絞り込み">
-        {FILTERS.map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            aria-pressed={filter === value}
-            onClick={() => setFilter(value)}
+      <div className="table-toolbar">
+        <div className="filters segmented" role="group" aria-label="状態で絞り込み">
+          {FILTERS.map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={filter === value}
+              onClick={() => setFilter(value)}
+            >
+              {label} {value === "all" ? inGroup.length : inGroup.filter((app) => app.state === value).length}
+            </button>
+          ))}
+        </div>
+        {groups.length > 0 && (
+          <select
+            aria-label="グループで絞り込み"
+            value={selectedGroup}
+            onChange={(event) => setGroupFilter(event.target.value)}
           >
-            {label} {value === "all" ? apps.length : apps.filter((app) => app.state === value).length}
-          </button>
-        ))}
+            <option value={ALL_GROUPS}>すべてのグループ</option>
+            {keys.map((key, index) => <option key={key} value={key}>{groups[index] ?? "グループなし"}</option>)}
+          </select>
+        )}
+        <BatchButtons
+          apps={apps}
+          group={null}
+          disabled={disabled || batching}
+          onSelect={(operation) => (operation === "start" ? void runBatch(operation, null) : setConfirming(operation))}
+        />
       </div>
+      {batchNotice && (
+        <div className={batchNotice.failed ? "notice" : "notice info-banner"} role={batchNotice.failed ? "alert" : "status"}>
+          <span>{batchNotice.text}</span>
+          <button type="button" aria-label="結果を閉じる" onClick={() => setBatchNotice(null)}>閉じる</button>
+        </div>
+      )}
       <div className="box">
         <table className="app-table">
           <colgroup>
@@ -105,33 +207,57 @@ export function AppTable({
               <th aria-label="操作" />
             </tr>
           </thead>
-          {shown.map((app) => {
-            const localFailure = failures[app.id];
-            const trayError = trayErrors?.[app.id];
-            const failure = pending[app.id]
-              ? undefined
-              : trayError
-                ? { error: trayError, action: app.state === "running" ? "restart" as const : "start" as const }
-                : localFailure;
-            return (
-              <AppRow
-                key={app.id}
-                app={app}
-                selected={selectedId === app.id}
-                pending={pending[app.id]}
-                failure={failure}
-                disabled={disabled}
-                onSelect={() => onSelect?.(app.id)}
-                showLogs={() => showLogs(app)}
-                showSettings={() => showSettings(app)}
-                run={(label, action, operation) => void run(app.id, label, action, operation)}
-              />
-            );
-          })}
+          {sections.map(({ group, members }) => (
+            <Fragment key={groupKey(group)}>
+              {groups.length > 0 && (
+                <GroupHeading
+                  apps={apps.filter((app) => groupKey(app.group) === groupKey(group))}
+                  group={group}
+                  disabled={disabled || batching}
+                  onSelect={(operation) => void runBatch(operation, group ?? null)}
+                />
+              )}
+              {members.map(renderRow)}
+            </Fragment>
+          ))}
         </table>
         {shown.length === 0 && <p className="empty">この状態のアプリはありません</p>}
       </div>
+      {confirming && (
+        <BatchConfirm
+          operation={confirming}
+          targets={batchTargets(apps, confirming, null)}
+          disabled={disabled || batching}
+          onCancel={() => setConfirming(null)}
+          onConfirm={() => void runBatch(confirming, null)}
+        />
+      )}
     </>
+  );
+}
+
+type HeadingProps = {
+  apps: AppOverview[];
+  group: string | undefined;
+  disabled: boolean;
+  onSelect: (operation: BatchOperation) => void;
+};
+
+function GroupHeading({ apps, group, disabled, onSelect }: HeadingProps) {
+  return (
+    <tbody className="group-heading">
+      <tr>
+        <th colSpan={6} scope="rowgroup">
+          <div className="group-heading-content">
+            <span className="group-name">{group ?? "グループなし"}</span>
+            <span className="group-count">
+              実行中 {apps.filter((app) => app.state === "running").length}/{apps.length}
+            </span>
+            {group !== undefined && <BatchButtons apps={apps} group={group} disabled={disabled} onSelect={onSelect} />}
+          </div>
+        </th>
+      </tr>
+    </tbody>
   );
 }
 

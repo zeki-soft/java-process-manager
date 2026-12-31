@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use java_manager_core::{
     apps::{AppStatus, Overview, StoppedProcess},
+    batch::{BatchResult, Operation, Options, Target},
     client::{Client, ClientError},
     launch,
     pipe::PIPE_ENV,
@@ -97,6 +98,22 @@ async fn restart_app(
     Ok(Client::for_current_user()?
         .restart(&id, allow_port_conflict.unwrap_or(false))
         .await?)
+}
+
+/// グループまたは全体のアプリをまとめて操作する。
+#[tauri::command]
+async fn batch_apps(
+    operation: Operation,
+    group: Option<String>,
+    tray: State<'_, tray::Shared>,
+) -> Result<BatchResult, CommandError> {
+    let target = group.map_or(Target::All, Target::Group);
+    let result = Client::for_current_user()?
+        .batch(operation, &target, Options::default())
+        .await?;
+    // 失敗の理由は画面が示すので、トレイで起きた前の失敗を残さない。
+    tray.clear_batch_errors(&result);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -193,6 +210,7 @@ fn main() {
             start_app,
             stop_app,
             restart_app,
+            batch_apps,
             stop_external,
             log_commands::log_runs,
             log_commands::log_page,

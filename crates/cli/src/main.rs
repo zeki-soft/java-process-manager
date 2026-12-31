@@ -12,6 +12,7 @@ use std::{
 use clap::{Args, Parser, Subcommand};
 use java_manager_core::{
     apps::{AppStatus, is_valid_id},
+    batch::{BatchResult, Operation, Options, Target},
     client::{Client, ClientError},
     java::JavaProcess,
     launch,
@@ -41,29 +42,11 @@ enum Command {
         all: bool,
     },
     /// 登録したアプリを起動する
-    Start {
-        #[arg(value_parser = parse_app_id)]
-        app_id: String,
-        /// 予定TCPポートの重複警告を無視して起動する
-        #[arg(long)]
-        allow_port_conflict: bool,
-        /// healthCheckで準備ができたと確認できるまで待つ
-        #[arg(long)]
-        wait: bool,
-    },
+    Start(LaunchArgs),
     /// アプリに正常終了を頼み、終わるまで待つ
     Stop(StopArgs),
     /// アプリを正常終了させてから起動する
-    Restart {
-        #[arg(value_parser = parse_app_id)]
-        app_id: String,
-        /// 予定TCPポートの重複警告を無視して再起動する
-        #[arg(long)]
-        allow_port_conflict: bool,
-        /// healthCheckで準備ができたと確認できるまで待つ
-        #[arg(long)]
-        wait: bool,
-    },
+    Restart(LaunchArgs),
     /// アプリの状態を表示する
     Status {
         #[arg(value_parser = parse_app_id)]
@@ -85,18 +68,60 @@ enum Command {
 }
 
 #[derive(Args)]
-struct StopArgs {
-    #[arg(required_unless_present = "pid", value_parser = parse_app_id)]
-    app_id: Option<String>,
-    /// 終了を頼まず、子プロセスごと強制終了する
+struct LaunchArgs {
+    #[command(flatten)]
+    target: LaunchTarget,
+    /// 予定TCPポートの重複警告を無視して起動する
     #[arg(long)]
+    allow_port_conflict: bool,
+    /// healthCheckで準備ができたと確認できるまで待つ
+    #[arg(long)]
+    wait: bool,
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct LaunchTarget {
+    #[arg(value_parser = parse_app_id)]
+    app_id: Option<String>,
+    /// このグループのアプリをまとめて操作する
+    #[arg(long, value_name = "NAME")]
+    group: Option<String>,
+    /// 登録したアプリすべてを操作する
+    #[arg(long)]
+    all: bool,
+}
+
+#[derive(Args)]
+struct StopArgs {
+    #[command(flatten)]
+    target: StopTarget,
+    /// 終了を頼まず、子プロセスごと強制終了する
+    #[arg(long, conflicts_with = "pid")]
     force: bool,
-    /// 管理対象ではないJavaプロセスを強制終了する
-    #[arg(long, conflicts_with_all = ["app_id", "force"], value_parser = clap::value_parser!(u32).range(1..))]
-    pid: Option<u32>,
     /// --pidの確認を省く
-    #[arg(long, requires = "pid", conflicts_with = "app_id")]
+    #[arg(long, requires = "pid", conflicts_with_all = ["app_id", "group", "all"])]
     yes: bool,
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct StopTarget {
+    #[arg(value_parser = parse_app_id)]
+    app_id: Option<String>,
+    /// このグループのアプリをまとめて停止する
+    #[arg(long, value_name = "NAME")]
+    group: Option<String>,
+    /// 管理しているアプリすべてを停止する（登録を消した後も動いているものを含む）
+    #[arg(long)]
+    all: bool,
+    /// 管理対象ではないJavaプロセスを強制終了する
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pid: Option<u32>,
+}
+
+fn batch_target(group: Option<String>) -> Target {
+    group.map_or(Target::All, Target::Group)
 }
 
 #[derive(Subcommand)]
@@ -113,6 +138,8 @@ enum DaemonCommand {
 struct Failure {
     code: String,
     message: String,
+    /// 一部のアプリが失敗した、一括操作の結果。
+    batch: Option<Box<BatchResult>>,
 }
 
 impl Failure {
@@ -120,6 +147,7 @@ impl Failure {
         Self {
             code: code.to_owned(),
             message: message.into(),
+            batch: None,
         }
     }
 }
@@ -179,11 +207,21 @@ async fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-        Err(Failure { code, message }) => {
+        Err(Failure {
+            code,
+            message,
+            batch,
+        }) => {
             if cli.json {
-                let _ = write_error_json(&code, &message);
+                let mut value = batch.map_or_else(|| json!({}), |batch| json!(batch));
+                value["error"] = json!({ "code": code, "message": message });
+                let _ = writeln!(stdout().lock(), "{value}");
             } else {
-                let _ = writeln!(stderr().lock(), "エラー: {}", text::message(&message));
+                let mut stderr = stderr().lock();
+                let _ = writeln!(stderr, "エラー: {}", text::message(&message));
+                if let Some(batch) = batch {
+                    let _ = writeln!(stderr, "{}", text::batch(&batch));
+                }
             }
             ExitCode::FAILURE
         }
@@ -261,36 +299,27 @@ async fn run(command: Command, json: bool) -> Result<Success, Failure> {
             let text = text::list(&list);
             success(list, text)
         }
-        Command::Start {
-            app_id,
-            allow_port_conflict,
-            wait,
-        } => {
-            let status = client.start(&app_id, allow_port_conflict).await?;
-            launched(&client, status, wait).await
-        }
-        Command::Restart {
-            app_id,
-            allow_port_conflict,
-            wait,
-        } => {
-            let status = client.restart(&app_id, allow_port_conflict).await?;
-            launched(&client, status, wait).await
-        }
+        Command::Start(args) => launch_apps(&client, Operation::Start, args).await,
+        Command::Restart(args) => launch_apps(&client, Operation::Restart, args).await,
         Command::Status { app_id } => app(client.status(&app_id).await?),
         Command::Logs { app_id, tail } => {
             let logs = client.logs(&app_id, tail).await?;
             let text = text::logs(&logs);
             success(logs, text)
         }
-        Command::Stop(StopArgs {
-            pid: Some(pid),
-            yes,
-            ..
-        }) => stop_external(&client, pid, yes, !json).await,
-        Command::Stop(StopArgs { app_id, force, .. }) => {
-            let app_id = app_id.expect("clapが、app_idかpidのどちらかを必須にしている");
-            app(client.stop(&app_id, force).await?)
+        Command::Stop(StopArgs { target, force, yes }) => {
+            if let Some(pid) = target.pid {
+                return stop_external(&client, pid, yes, !json).await;
+            }
+            if let Some(app_id) = target.app_id {
+                return app(client.stop(&app_id, force).await?);
+            }
+            let options = Options {
+                force,
+                ..Options::default()
+            };
+            let target = batch_target(target.group);
+            batch(client.batch(Operation::Stop, &target, options).await?)
         }
         Command::Daemon(_) | Command::Mcp(_) => unreachable!("上で処理済み"),
     }
@@ -306,11 +335,50 @@ fn app(status: AppStatus) -> Result<Success, Failure> {
     success(status, text)
 }
 
-async fn launched(client: &Client, status: AppStatus, wait: bool) -> Result<Success, Failure> {
+async fn launch_apps(
+    client: &Client,
+    operation: Operation,
+    args: LaunchArgs,
+) -> Result<Success, Failure> {
+    let LaunchArgs {
+        target,
+        allow_port_conflict,
+        wait,
+    } = args;
+    let Some(app_id) = target.app_id else {
+        let options = Options {
+            allow_port_conflict,
+            wait,
+            ..Options::default()
+        };
+        let target = batch_target(target.group);
+        return batch(client.batch(operation, &target, options).await?);
+    };
+    let status = match operation {
+        Operation::Restart => client.restart(&app_id, allow_port_conflict).await?,
+        _ => client.start(&app_id, allow_port_conflict).await?,
+    };
     app(if wait {
         client.wait_until_ready(status).await?
     } else {
         status
+    })
+}
+
+fn batch(result: BatchResult) -> Result<Success, Failure> {
+    if result.failed == 0 {
+        let text = text::batch(&result);
+        return success(result, text);
+    }
+    Err(Failure {
+        code: "partial_failure".to_owned(),
+        message: format!(
+            "{}個のアプリを{}できませんでした（{}）",
+            result.failed,
+            result.operation.label(),
+            result.summary()
+        ),
+        batch: Some(Box::new(result)),
     })
 }
 
