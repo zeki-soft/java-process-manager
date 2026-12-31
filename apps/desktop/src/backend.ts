@@ -53,6 +53,8 @@ export type AppOverview = {
   stopReason: "requested" | "forced" | "exited" | "unknown" | null;
   /** 自動再起動の進み具合。関わっていなければない。 */
   autoRestart?: AutoRestartStatus;
+  /** ビルドを始めた時刻。ビルドしている間だけ入る。 */
+  buildingSince?: string;
   workingDirectory: string | null;
   git?: GitInfo | null;
   orphanedWorktree?: boolean;
@@ -60,6 +62,8 @@ export type AppOverview = {
   configuredPorts?: number[];
   portWarnings?: string[];
   configError: string | null;
+  /** ビルドしてから起動できるか。`configError` もあれば、jarがまだないことを示す。 */
+  canBuild?: boolean;
 };
 
 export type JavaProcess = {
@@ -118,6 +122,8 @@ export type HealthCheck =
 
 export type AutoRestart = { maxRetries: number; delaySeconds: number };
 
+export type Build = { command: string; timeoutSeconds: number; workingDirectory?: string | null };
+
 export type AppSettings = {
   id: string;
   name: string | null;
@@ -135,6 +141,7 @@ export type AppSettings = {
   git?: GitConfig | null;
   healthCheck?: HealthCheck | null;
   autoRestart?: AutoRestart | null;
+  build?: Build | null;
 };
 
 export type SettingsView = {
@@ -152,7 +159,7 @@ export type SettingsChange = {
   acceptPortWarnings: boolean;
 };
 
-export type SettingsPath = "jdk" | "jar" | "workingDirectory" | "worktreePath";
+export type SettingsPath = "jdk" | "jar" | "workingDirectory" | "worktreePath" | "buildDirectory";
 
 export type LogStream = "stdout" | "stderr";
 export type LogRun = { id: string; startedAt: string | null };
@@ -168,11 +175,10 @@ export type LogPage = {
 /** 常駐プロセスに接続する。動いていなければ起動する。ほかの呼び出しは起動しない。 */
 export const connectBackend = () => invoke<DaemonInfo>("connect_backend");
 export const fetchOverview = () => invoke<Overview>("overview");
-export const startApp = (id: string, allowPortConflict = false) =>
-  invoke("start_app", allowPortConflict ? { id, allowPortConflict } : { id });
+export type LaunchOptions = { allowPortConflict?: boolean; build?: boolean };
+export const startApp = (id: string, options: LaunchOptions = {}) => invoke("start_app", { id, ...options });
 export const stopApp = (id: string, force: boolean) => invoke("stop_app", { id, force });
-export const restartApp = (id: string, allowPortConflict = false) =>
-  invoke("restart_app", allowPortConflict ? { id, allowPortConflict } : { id });
+export const restartApp = (id: string, options: LaunchOptions = {}) => invoke("restart_app", { id, ...options });
 /** グループまたは全体（`null`）のアプリをまとめて操作する。 */
 export const batchApps = (operation: BatchOperation, group: string | null) =>
   invoke<BatchResult>("batch_apps", { operation, group });

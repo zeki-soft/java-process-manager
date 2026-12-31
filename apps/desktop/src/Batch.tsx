@@ -14,9 +14,10 @@ export function batchTargets(apps: AppOverview[], operation: BatchOperation, gro
   return apps.filter((app) => {
     if (group !== null && app.group !== group) return false;
     const running = app.state === "running";
-    // 自動再起動を待っているアプリは、止めないと後から起動してくる。
-    if (operation === "stop") return running || Boolean(app.autoRestart?.nextRetryAt);
-    return app.registered !== false && (operation === "restart" ? running : !running);
+    const building = Boolean(app.buildingSince);
+    // ビルド中や自動再起動を待っているアプリは、止めないと後から起動してくる。
+    if (operation === "stop") return running || building || Boolean(app.autoRestart?.nextRetryAt);
+    return app.registered !== false && (operation === "restart" ? running : !running && !building);
   });
 }
 

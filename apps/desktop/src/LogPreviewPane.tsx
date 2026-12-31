@@ -1,5 +1,6 @@
 import { type MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from "react";
 import { type AppOverview, type LogPage, type LogStream, logPage, logRuns, toBackendError } from "./backend";
+import { latestRun } from "./build";
 import { appState } from "./format";
 import { LogConsole, LogSearchBar, useLogSearch } from "./LogView";
 
@@ -45,7 +46,7 @@ export function LogPreviewPane({
       try {
         const runs = await logRuns(appId);
         if (!active) return;
-        const latest = runs[0]?.id;
+        const latest = latestRun(runs);
         const next = latest ? await logPage(appId, latest, stream, null, null) : null;
         if (!active) return;
         setPage(next);

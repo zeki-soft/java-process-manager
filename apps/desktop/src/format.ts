@@ -23,15 +23,24 @@ const STATES = {
   stopped: { label: "停止" },
   failed: { label: "異常終了" },
   waiting: { label: "再起動待ち" },
+  building: { label: "ビルド中" },
+  unbuilt: { label: "未ビルド" },
   starting: { label: "起動中", note: "準備待ち" },
   ready: { label: "稼働中" },
   timedOut: { label: "準備未確認", note: "時間切れ" },
 } as const;
 
+/** jarがまだないだけで、ビルドすれば起動できる。 */
+export const isUnbuilt = (app: AppOverview) => app.canBuild === true && app.configError !== null;
+
 /** 起動完了の確認結果や、自動再起動の予定まで含めた状態。`kind` は表示のクラス名に使う。 */
 export function appState(app: AppOverview): { kind: keyof typeof STATES; label: string; note?: string } {
+  if (app.buildingSince) {
+    return { kind: "building", ...STATES.building, note: `${formatClock(app.buildingSince)}から` };
+  }
   const kind = app.state === "running" ? (app.readiness ?? "running")
-    : app.autoRestart?.nextRetryAt ? "waiting" : app.state;
+    : app.autoRestart?.nextRetryAt ? "waiting"
+      : app.state === "stopped" && isUnbuilt(app) ? "unbuilt" : app.state;
   return { kind, ...STATES[kind] };
 }
 

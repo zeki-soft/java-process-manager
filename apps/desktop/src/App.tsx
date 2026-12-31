@@ -24,7 +24,7 @@ const LABELS = {
 
 export default function App() {
   const { overview, updatedAt, connection, refresh, connect } = useOverview();
-  const [logApp, setLogApp] = useState<AppOverview | null>(null);
+  const [logApp, setLogApp] = useState<{ app: AppOverview; build?: boolean } | null>(null);
   const [settings, setSettings] = useState<{ app: AppOverview | null } | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewHeight, setPreviewHeight] = useState(230);
@@ -273,7 +273,7 @@ export default function App() {
                   disabled={disabled}
                   refresh={refresh}
                   onSelect={(id) => setSelectedId(id)}
-                  showLogs={setLogApp}
+                  showLogs={(app, build) => setLogApp({ app, build })}
                   showSettings={(app) => setSettings({ app })}
                 />
               </section>
@@ -301,7 +301,7 @@ export default function App() {
             selectedId={selectedId}
             height={previewHeight}
             onSelect={setSelectedId}
-            onOpenFull={setLogApp}
+            onOpenFull={(app) => setLogApp({ app })}
             onResize={setPreviewHeight}
             onClose={() => setPreviewOpen(false)}
           />
@@ -317,7 +317,7 @@ export default function App() {
         </footer>
       )}
 
-      {logApp && <LogDialog app={logApp} onClose={() => setLogApp(null)} />}
+      {logApp && <LogDialog app={logApp.app} build={logApp.build} onClose={() => setLogApp(null)} />}
       {settings && <SettingsDialog app={settings.app} groups={groupsOf(apps)} onClose={() => setSettings(null)} onSaved={() => {
         setSettings(null);
         void refresh();

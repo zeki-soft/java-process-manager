@@ -4,6 +4,7 @@ import {
   appSettings, deleteAppSettings, gitLabel, inspectGit, pickAppPath, saveAppSettings, toBackendError,
 } from "./backend";
 import { type RestartForm, toAutoRestart, toRestartForm } from "./autoRestart";
+import { type BuildForm, toBuild, toBuildForm } from "./build";
 import { type HealthForm, toHealthCheck, toHealthForm } from "./healthCheck";
 
 type EnvRow = { key: number; name: string; value: string; protected: boolean; originalName?: string };
@@ -24,6 +25,7 @@ export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
   const [env, setEnv] = useState<EnvRow[]>([]);
   const [health, setHealth] = useState<HealthForm>(() => toHealthForm(null));
   const [restart, setRestart] = useState<RestartForm>(() => toRestartForm(null));
+  const [build, setBuild] = useState<BuildForm>(() => toBuildForm(null));
   const [git, setGit] = useState<GitConfig>({ repository: null, worktreePath: null, branch: null });
   const [worktrees, setWorktrees] = useState<GitInfo[]>([]);
   const [gitNotice, setGitNotice] = useState<string | null>(null);
@@ -44,6 +46,7 @@ export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
       setMode(data?.mainClass ? "class" : "jar");
       setHealth(toHealthForm(data?.healthCheck));
       setRestart(toRestartForm(data?.autoRestart));
+      setBuild(toBuildForm(data?.build));
       setGit({
         repository: data?.git?.repository ?? null,
         worktreePath: data?.git?.worktreePath ?? null,
@@ -127,6 +130,8 @@ export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
           touch();
           setGit((current) => ({ ...current, worktreePath: path }));
           await detectGitFor(path, true);
+        } else if (field === "buildDirectory") {
+          changeBuild({ workingDirectory: path });
         } else {
           change({ [field]: path });
           if (field === "workingDirectory") {
@@ -149,6 +154,10 @@ export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
     touch();
     setRestart((current) => ({ ...current, ...fields }));
   };
+  const changeBuild = (fields: Partial<BuildForm>) => {
+    touch();
+    setBuild((current) => ({ ...current, ...fields }));
+  };
   const updateEnv = (key: number, fields: Partial<EnvRow>) => {
     touch();
     setEnv((all) => all.map((row) => row.key === key ? { ...row, ...fields } : row));
@@ -168,9 +177,9 @@ export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
       setError({ code: "config_invalid", message: "環境変数名の空欄または重複があります。" });
       return;
     }
-    let checked: Pick<AppSettings, "healthCheck" | "autoRestart">;
+    let checked: Pick<AppSettings, "healthCheck" | "autoRestart" | "build">;
     try {
-      checked = { healthCheck: toHealthCheck(health), autoRestart: toAutoRestart(restart) };
+      checked = { healthCheck: toHealthCheck(health), autoRestart: toAutoRestart(restart), build: toBuild(build) };
     } catch (error) {
       setError({ code: "config_invalid", message: toBackendError(error).message });
       return;
@@ -312,6 +321,18 @@ export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
                   onChange={(worktreePath) => { touch(); setGit((current) => ({ ...current, worktreePath })); }}
                   browse={() => void choose("worktreePath")}
                 />
+              </div>
+            </details>
+            <details>
+              <summary>ビルド（任意）</summary>
+              <div className="settings-fields">
+                <label>ビルドコマンド<input value={build.command} placeholder="gradlew.bat bootJar"
+                  onChange={(e) => changeBuild({ command: e.target.value })} /></label>
+                <PathField label="実行するフォルダ" value={build.workingDirectory} placeholder="省略時は作業フォルダ"
+                  onChange={(workingDirectory) => changeBuild({ workingDirectory })} browse={() => void choose("buildDirectory")} />
+                <label>制限時間（秒）<input inputMode="numeric" value={build.timeout}
+                  onChange={(e) => changeBuild({ timeout: e.target.value })} /></label>
+                <small>「ビルドして起動」「ビルドして再起動」を選んだときだけ実行します。環境変数とJDKは引き継ぎますが、機密値は渡しません。</small>
               </div>
             </details>
             <details>
