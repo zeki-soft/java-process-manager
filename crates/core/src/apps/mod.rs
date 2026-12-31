@@ -33,7 +33,7 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use crate::{
     git::{self, GitInfo, GitInspection},
     java::{self, JavaProcess, ProcessList},
-    logs,
+    logs::{self, LogMatches, LogQuery},
     paths::Paths,
     process::ProcessHandle,
     usage::{Sampler, logical_processors},
@@ -410,10 +410,28 @@ impl Manager {
                 ),
             ));
         }
+        let read = if build { logs::build_tail } else { logs::tail };
+        self.read_logs(id, move |paths, id| read(paths, id, lines))
+            .await
+    }
+
+    /// 最新の起動のログ全体から探す。
+    pub async fn search_logs(&self, id: &str, query: LogQuery) -> Result<LogMatches, AppError> {
+        query
+            .check()
+            .map_err(|message| AppError::new("invalid_arguments", message))?;
+        self.read_logs(id, move |paths, id| logs::grep(paths, id, &query))
+            .await
+    }
+
+    async fn read_logs<T: Send + 'static>(
+        &self,
+        id: &str,
+        read: impl FnOnce(&Paths, &str) -> io::Result<T> + Send + 'static,
+    ) -> Result<T, AppError> {
         self.status(id)?;
         let (paths, app_id) = (self.paths.clone(), id.to_owned());
-        let read = if build { logs::build_tail } else { logs::tail };
-        tokio::task::spawn_blocking(move || read(&paths, &app_id, lines))
+        tokio::task::spawn_blocking(move || read(&paths, &app_id))
             .await
             .map_err(|error| AppError::new("log_read_failed", error.to_string()))?
             .map_err(|error| {

@@ -20,7 +20,7 @@ use crate::{
     },
     git::GitInspection,
     java::ProcessList,
-    logs::LogTail,
+    logs::{LogMatches, LogQuery, LogTail},
     pipe::default_pipe_name,
     protocol::{DaemonInfo, Method, PROTOCOL_VERSION, Request, Response},
 };
@@ -268,6 +268,15 @@ impl Client {
         .await
     }
 
+    /// 最新の起動のログ全体から探す。
+    pub async fn search_logs(&self, id: &str, query: LogQuery) -> Result<LogMatches, ClientError> {
+        self.request(Method::SearchLogs {
+            id: id.to_owned(),
+            query,
+        })
+        .await
+    }
+
     /// 管理対象ではないJavaを強制終了する。`started_at` は一覧で確認した値を渡す。
     pub async fn stop_external(
         &self,
@@ -295,9 +304,11 @@ impl Client {
             Method::Start { options, .. } | Method::Restart { options, .. } if options.build => {
                 OPERATION_TIMEOUT + MAX_BUILD_TIMEOUT
             }
-            Method::Start { .. } | Method::Stop { .. } | Method::Restart { .. } => {
-                OPERATION_TIMEOUT
-            }
+            // ログの検索は、遅いディスクでは時間がかかる。
+            Method::Start { .. }
+            | Method::Stop { .. }
+            | Method::Restart { .. }
+            | Method::SearchLogs { .. } => OPERATION_TIMEOUT,
             _ => RESPONSE_TIMEOUT,
         };
         match timeout(limit, exchange(pipe, method)).await {

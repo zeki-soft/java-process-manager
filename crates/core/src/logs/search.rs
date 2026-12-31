@@ -25,12 +25,16 @@ const MAX_LINE_BYTES: usize = 64 * 1024;
 const MAX_HIGHLIGHTS: usize = 5000;
 const MAX_LINE_HIGHLIGHTS: usize = 200;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
+    #[serde(alias = "DEBUG")]
     Debug,
+    #[serde(alias = "INFO")]
     Info,
+    #[serde(alias = "WARN")]
     Warn,
+    #[serde(alias = "ERROR")]
     Error,
 }
 
@@ -49,9 +53,9 @@ pub struct Filter {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Line {
     /// 色のコードも含む、元の文字列。
-    text: String,
+    pub(super) text: String,
     /// 一致箇所。色のコードを除いた文字列での、UTF-16の位置。
-    matches: Vec<[usize; 2]>,
+    pub(super) matches: Vec<[usize; 2]>,
 }
 
 /// ログ全体から探した結果。行は古い順。
@@ -78,29 +82,24 @@ pub fn search(
     known: Option<&str>,
 ) -> io::Result<Option<Found>> {
     let source = Source::new(paths, id, run, stream)?;
-    let (files, revision) = source.files()?;
-    if known == Some(revision.as_str()) {
+    if known.is_some() && known == Some(source.files()?.1.as_str()) {
         return Ok(None);
     }
-    let mut found = scan(&files, revision, filter)?;
-    // 調べている間に分割された場合、移動したファイルも含めて調べ直す。
-    let (current, revision) = source.files()?;
-    if current != files {
-        found = scan(&current, revision, filter)?;
-    }
+    let (mut found, revision) = source.read(|files| scan(files, filter))?;
+    found.revision = revision;
     if let Source::Run(folder, _) = &source {
         found.warning = run_warning(folder);
     }
     Ok(Some(found))
 }
 
-enum Source {
+pub(super) enum Source {
     Run(PathBuf, Stream),
     Single(PathBuf),
 }
 
 impl Source {
-    fn new(paths: &Paths, id: &str, run: &str, stream: Stream) -> io::Result<Self> {
+    pub(super) fn new(paths: &Paths, id: &str, run: &str, stream: Stream) -> io::Result<Self> {
         if !is_valid_id(id) {
             return Err(invalid_id());
         }
@@ -111,6 +110,22 @@ impl Source {
             (LEGACY, Stream::Stderr) => Self::Single(stderr),
             _ => Self::Run(run_dir(paths, id, run)?, stream),
         })
+    }
+
+    /// 古い順のファイルを渡して読む。読んだときの、内容が変わったかを見分ける値も返す。
+    pub(super) fn read<T>(
+        &self,
+        read: impl Fn(&[PathBuf]) -> io::Result<T>,
+    ) -> io::Result<(T, String)> {
+        let (files, revision) = self.files()?;
+        let result = read(&files)?;
+        // 調べている間に分割された場合、移動したファイルも含めて調べ直す。
+        let (current, new_revision) = self.files()?;
+        if current == files {
+            Ok((result, revision))
+        } else {
+            Ok((read(&current)?, new_revision))
+        }
     }
 
     /// 古い順のファイルと、内容が変わったかを見分ける値。
@@ -133,9 +148,25 @@ impl Source {
     }
 }
 
-fn scan(files: &[PathBuf], revision: String, filter: &Filter) -> io::Result<Found> {
+fn scan(files: &[PathBuf], filter: &Filter) -> io::Result<Found> {
     let mut selector = Selector::new(filter);
     let mut kept = Kept::default();
+    each_line(files, |line| selector.push(line, &mut kept))?;
+    selector.finish(&mut kept);
+    let mut lines = Vec::from(kept.lines);
+    limit_highlights(&mut lines);
+    Ok(Found {
+        lines,
+        matched_lines: kept.count,
+        total_lines: selector.total,
+        revision: String::new(),
+        pattern_error: selector.pattern_error,
+        warning: None,
+    })
+}
+
+/// 分割されたファイルをつなげて、1行ずつ渡す。
+pub(super) fn each_line(files: &[PathBuf], mut line: impl FnMut(&str)) -> io::Result<()> {
     let mut buffer = Vec::new();
     // 保存期間の整理で古いファイルが消えていると、文字の途中から始まることがある。
     let mut starts_mid_char = true;
@@ -157,26 +188,16 @@ fn scan(files: &[PathBuf], revision: String, filter: &Filter) -> io::Result<Foun
             }
             let ended = buffer.ends_with(b"\n");
             if ended || buffer.len() == MAX_LINE_BYTES {
-                selector.push(&line_text(&buffer, starts_mid_char, !ended), &mut kept);
+                line(&line_text(&buffer, starts_mid_char, !ended));
                 starts_mid_char = !ended;
                 buffer.clear();
             }
         }
     }
     if !buffer.is_empty() {
-        selector.push(&line_text(&buffer, starts_mid_char, true), &mut kept);
+        line(&line_text(&buffer, starts_mid_char, true));
     }
-    selector.finish(&mut kept);
-    let mut lines = Vec::from(kept.lines);
-    limit_highlights(&mut lines);
-    Ok(Found {
-        lines,
-        matched_lines: kept.count,
-        total_lines: selector.total,
-        revision,
-        pattern_error: selector.pattern_error,
-        warning: None,
-    })
+    Ok(())
 }
 
 fn line_text(bytes: &[u8], starts_mid_char: bool, ends_mid_char: bool) -> String {
@@ -197,12 +218,15 @@ struct Kept {
     count: usize,
 }
 
-trait Output {
-    fn add(&mut self, line: Line);
+pub(super) trait Output {
+    /// 条件に合う行。`has_level` は、その行にレベルが書かれているか。
+    fn add(&mut self, line: Line, has_level: bool);
+    /// 条件に合わない行。
+    fn skip(&mut self, _text: &str) {}
 }
 
 impl Output for Kept {
-    fn add(&mut self, line: Line) {
+    fn add(&mut self, line: Line, _: bool) {
         self.count += 1;
         self.bytes += line.text.len();
         self.lines.push_back(line);
@@ -216,7 +240,7 @@ impl Output for Kept {
 }
 
 impl Output for Vec<Line> {
-    fn add(&mut self, line: Line) {
+    fn add(&mut self, line: Line, _: bool) {
         self.push(line);
     }
 }
@@ -242,7 +266,7 @@ fn limit_highlights(lines: &mut [Line]) {
     }
 }
 
-struct Selector {
+pub(super) struct Selector {
     pattern: Option<Regex>,
     pattern_error: Option<String>,
     matches_only: bool,
@@ -255,7 +279,7 @@ struct Selector {
 }
 
 impl Selector {
-    fn new(filter: &Filter) -> Self {
+    pub(super) fn new(filter: &Filter) -> Self {
         let (pattern, pattern_error) = match compile(filter) {
             Ok(pattern) => (pattern, None),
             Err(message) => (None, Some(message)),
@@ -271,50 +295,51 @@ impl Selector {
         }
     }
 
-    fn push(&mut self, text: &str, output: &mut impl Output) {
+    pub(super) fn push(&mut self, text: &str, output: &mut impl Output) {
         self.total += 1;
         let plain = strip_ansi(text);
         let level = level_of(&plain);
         let heading = self.heading.take();
         if level.is_none() && HEADING.is_match(&plain) {
             if let Some(heading) = heading {
-                self.emit(&heading, output);
+                self.emit(&heading, false, output);
             }
             self.heading = Some(text.to_owned());
             return;
         }
         self.level = level.or(self.level);
         if let Some(heading) = heading {
-            self.emit(&heading, output);
+            self.emit(&heading, false, output);
         }
-        self.emit(text, output);
+        self.emit(text, level.is_some(), output);
     }
 
-    fn finish(&mut self, output: &mut impl Output) {
+    pub(super) fn finish(&mut self, output: &mut impl Output) {
         if let Some(heading) = self.heading.take() {
-            self.emit(&heading, output);
+            self.emit(&heading, false, output);
         }
     }
 
-    fn emit(&self, text: &str, output: &mut impl Output) {
+    fn emit(&self, text: &str, has_level: bool, output: &mut impl Output) {
         if self.min_level.is_some_and(|min| self.level < Some(min)) {
-            return;
+            return output.skip(text);
         }
         let matches = match &self.pattern {
             Some(pattern) => find(pattern, &strip_ansi(text)),
             None => Vec::new(),
         };
         if self.matches_only && matches.is_empty() {
-            return;
+            return output.skip(text);
         }
-        output.add(Line {
+        let line = Line {
             text: text.to_owned(),
             matches,
-        });
+        };
+        output.add(line, has_level);
     }
 }
 
-fn compile(filter: &Filter) -> Result<Option<Regex>, String> {
+pub(super) fn compile(filter: &Filter) -> Result<Option<Regex>, String> {
     if filter.query.trim().is_empty() {
         return Ok(None);
     }
@@ -359,7 +384,7 @@ static ANSI: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-9;?]*[A-Za-z]|[@-Z\\-_])").unwrap()
 });
 
-fn strip_ansi(text: &str) -> Cow<'_, str> {
+pub(super) fn strip_ansi(text: &str) -> Cow<'_, str> {
     if text.contains('\x1b') {
         ANSI.replace_all(text, "")
     } else {

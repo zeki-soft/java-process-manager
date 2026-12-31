@@ -229,7 +229,7 @@ fn mcp_end_to_end_lifecycle_matches_cli_and_enforces_stop_confirmation() {
     assert_eq!(ping["result"], json!({}));
 
     let tools = mcp.request(3, "tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 8);
 
     // 2. 一覧取得と起動（CLIと状態一致を確認）
     let listed = mcp.call_tool(4, "list_java_processes", json!({}));
@@ -287,6 +287,16 @@ fn mcp_end_to_end_lifecycle_matches_cli_and_enforces_stop_confirmation() {
             .iter()
             .any(|line| line == "mcp-stderr-hello")
     );
+
+    let searched = mcp.call_tool(
+        70,
+        "search_java_application_logs",
+        json!({ "appId": "app", "query": "MCP-STDERR" }),
+    );
+    let data = &searched["structuredContent"]["data"];
+    assert_eq!(data["runId"], logs["structuredContent"]["data"]["runId"]);
+    assert_eq!(data["stdout"]["matchedLines"], 0);
+    assert_eq!(data["stderr"]["blocks"][0]["lines"][0], "mcp-stderr-hello");
 
     // 4. 再起動（PIDが変わり、CLIと一致）
     let restarted = mcp.call_tool(8, "restart_java_application", json!({ "appId": "app" }));
@@ -422,6 +432,77 @@ fn mcp_builds_with_the_configured_command_only() {
         injected["structuredContent"]["error"]["code"],
         "invalid_arguments"
     );
+    mcp.close();
+}
+
+#[test]
+fn mcp_searches_the_whole_log_of_the_latest_run() {
+    let sandbox = Sandbox::new("search");
+    let runs = sandbox.home.join("logs/runs/app");
+    let (old, new) = (runs.join("0001890000000000"), runs.join("0001890000000001"));
+    fs::create_dir_all(&old).unwrap();
+    fs::create_dir_all(&new).unwrap();
+    fs::write(old.join("stdout.log"), "ERROR previous run\n").unwrap();
+    // 末尾の64KBには入らない位置に、エラーを置く。
+    let filler = "INFO ok\n".repeat(20_000);
+    let early = "INFO boot\nERROR 接続できません\njava.io.IOException: x\n\tat A.a(A.java:1)\n";
+    fs::write(new.join("stdout-0000000001.log"), early).unwrap();
+    fs::write(new.join("stdout.log"), filler + "WARN slow\n").unwrap();
+    fs::write(new.join("stderr.log"), "ERROR on stderr\n").unwrap();
+
+    let mut mcp = sandbox.spawn_mcp(&["--read-only"], Some("app"));
+    let mut search = |arguments| {
+        mcp.call_tool(1, "search_java_application_logs", arguments)["structuredContent"].clone()
+    };
+    let found = search(json!({ "appId": "app", "level": "ERROR", "contextLines": 2 }));
+    let data = &found["data"];
+    assert_eq!(data["untrustedOutput"], true);
+    assert_eq!(data["runId"], "0001890000000001");
+    assert_eq!(
+        data["stdout"],
+        json!({
+            "matchedLines": 1,
+            "truncated": false,
+            "blocks": [{
+                "startLine": 1,
+                "matchLines": [2],
+                "lines": early.lines().collect::<Vec<_>>()
+            }]
+        })
+    );
+    assert_eq!(data["stderr"]["matchedLines"], 1);
+
+    let warn = search(json!({ "appId": "app", "level": "WARN", "stream": "stdout", "limit": 1 }));
+    assert_eq!(warn["data"]["stdout"]["matchedLines"], 2);
+    assert_eq!(warn["data"]["stdout"]["truncated"], true);
+    assert_eq!(
+        warn["data"]["stdout"]["blocks"][0]["matchLines"],
+        json!([20_005])
+    );
+    assert!(warn["data"].get("stderr").is_none());
+
+    for (arguments, code) in [
+        (
+            json!({ "appId": "other", "level": "ERROR" }),
+            "app_not_allowed",
+        ),
+        (json!({ "appId": "app" }), "invalid_arguments"),
+        (
+            json!({ "appId": "app", "level": "LOUD" }),
+            "invalid_arguments",
+        ),
+        (
+            json!({ "appId": "app", "level": "ERROR", "limit": 0 }),
+            "invalid_arguments",
+        ),
+        (
+            json!({ "appId": "app", "query": "(a", "regex": true }),
+            "invalid_arguments",
+        ),
+    ] {
+        let denied = search(arguments);
+        assert_eq!(denied["error"]["code"], code, "{denied}");
+    }
     mcp.close();
 }
 

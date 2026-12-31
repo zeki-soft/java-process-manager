@@ -1,10 +1,13 @@
 //! 名前付きパイプ上でやり取りするメッセージ。1接続につき、JSON 1行の要求と応答を1回ずつ送る。
 
-use crate::apps::{LaunchOptions, settings::SaveSettings};
+use crate::{
+    apps::{LaunchOptions, settings::SaveSettings},
+    logs::LogQuery,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 15;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -43,6 +46,11 @@ pub enum Method {
         /// 起動ではなく、最新のビルドの出力を読む。
         #[serde(default)]
         build: bool,
+    },
+    /// 最新の起動のログ全体から探す。
+    SearchLogs {
+        id: String,
+        query: LogQuery,
     },
     /// 指定パスのGitワークツリー情報を調べる。
     InspectGit {
