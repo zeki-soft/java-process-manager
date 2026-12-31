@@ -3,12 +3,24 @@
 use std::{
     env, fs,
     io::{BufRead, BufReader, Write},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    ptr,
     sync::Once,
+    thread,
+    time::Duration,
 };
 
 use serde_json::{Value, json};
+use windows_sys::Win32::{
+    System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    },
+    UI::WindowsAndMessaging::GetShellWindow,
+};
 
 const APP: &str = r#"
 public class McpApp {
@@ -124,6 +136,62 @@ impl Sandbox {
             stdout,
         }
     }
+}
+
+/// 閉じると中のプロセスを終了し、離脱も許さないジョブに入れる。Codexと同じ条件にする。
+fn confine(child: &Child) -> OwnedHandle {
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: ハンドルは有効で、構造体の大きさを正しく渡す。
+    unsafe {
+        let job = CreateJobObjectW(ptr::null(), ptr::null());
+        assert!(!job.is_null());
+        let job = OwnedHandle::from_raw_handle(job);
+        let size = size_of_val(&limits) as u32;
+        let set = SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size,
+        );
+        assert_ne!(set, 0);
+        assert_ne!(
+            AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()),
+            0
+        );
+        job
+    }
+}
+
+/// MCPクライアントは、終わるときにMCPサーバーの子孫をまとめて止めることがある。
+#[test]
+fn apps_keep_running_after_the_client_kills_its_mcp_server() {
+    // SAFETY: 引数はない。
+    if unsafe { GetShellWindow() }.is_null() {
+        eprintln!("Windowsのシェルが動いていないため、確かめられません");
+        return;
+    }
+    let sandbox = Sandbox::new("outlive");
+    let mut mcp = sandbox.spawn_mcp(&[], None);
+    let job = confine(&mcp.child);
+    let started = mcp.call_tool(1, "start_java_application", json!({ "appId": "app" }));
+    let pid = &started["structuredContent"]["data"]["pid"];
+    assert!(pid.is_u64(), "{started}");
+    let daemon = sandbox.cli_json(&["daemon", "status"]);
+    assert_eq!(daemon["running"], true);
+
+    // Antigravityは親子関係をたどって止め、Codexはジョブを閉じて止める。
+    let killed = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &mcp.child.id().to_string()])
+        .output()
+        .unwrap();
+    assert!(killed.status.success(), "{killed:?}");
+    drop(job);
+    thread::sleep(Duration::from_secs(1));
+
+    assert_eq!(sandbox.cli_json(&["daemon", "status"]), daemon);
+    let status = sandbox.cli_json(&["status", "app"]);
+    assert_eq!((&status["state"], &status["pid"]), (&json!("running"), pid));
 }
 
 impl Drop for Sandbox {

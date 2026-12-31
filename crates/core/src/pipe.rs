@@ -77,9 +77,18 @@ impl Drop for SecurityDescriptor {
 }
 
 fn current_user_sid() -> io::Result<String> {
+    // SAFETY: 自分自身を表す疑似ハンドルは、いつも有効。
+    unsafe { user_sid(GetCurrentProcess()) }
+}
+
+/// プロセスを動かしているユーザーのSID。
+///
+/// # Safety
+/// `process` は、`PROCESS_QUERY_LIMITED_INFORMATION` を持つ有効なハンドルであること。
+pub(crate) unsafe fn user_sid(process: HANDLE) -> io::Result<String> {
     let mut token: HANDLE = ptr::null_mut();
     // SAFETY: 出力先は有効で、取得したトークンは下で閉じる。
-    check(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) })?;
+    check(unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) })?;
     // TOKEN_USERの整列を満たすため、u64の配列で受け取る。SIDは最大68バイト。
     let mut buffer = [0u64; 16];
     let mut length = 0;
