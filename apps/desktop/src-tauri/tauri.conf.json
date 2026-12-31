@@ -5,7 +5,7 @@
   "build": {
     "beforeDevCommand": "npm run backend:dev && npm run dev",
     "beforeBuildCommand": "npm run backend:release && npm run build",
-    "devUrl": "http://127.0.0.1:1420",
+    "devUrl": "http://127.0.0.1:45120",
     "frontendDist": "../dist"
   },
   "app": {
