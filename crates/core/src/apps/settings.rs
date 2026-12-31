@@ -152,6 +152,18 @@ pub(super) fn save(
         (None, BTreeMap::new())
     };
 
+    // 保存済みの値は画面に渡していない。機密の指定だけを外した要求で、空の値に置き換えない。
+    if let Some(name) = retained.keys().find(|name| {
+        config
+            .env
+            .iter()
+            .any(|(other, value)| other.eq_ignore_ascii_case(name) && value.is_empty())
+    }) {
+        return Err(invalid(format!(
+            "機密環境変数「{name}」を通常の環境変数に変えるには、値を入力してください"
+        )));
+    }
+
     config.git = config.git.and_then(GitConfig::normalized);
     config.secret_env = protected_env
         .keys()

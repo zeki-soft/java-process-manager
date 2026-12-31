@@ -230,6 +230,34 @@ test("保存済みの機密値を表示せず、ポートの警告を確認し�
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+test("保存済みの機密値を通常の値に変えるときは、値を入れ直すまで保存しない", async () => {
+  handlers.app_settings = () => ({ revision: "known", config: formData, protectedEnv: ["SERVICE_TOKEN"], configError: null });
+  handlers.save_app_settings = () => ({ saved: true, warnings: [] });
+  await open();
+  await click(button(row("apiアプリ"), "設定"));
+  const dialog = screen.getByRole("dialog", { name: "apiアプリの設定" });
+  const secret = within(dialog).getByRole("checkbox", { name: "機密値" });
+  await click(secret);
+  // 名前を変えても、元の値がなくなることに変わりはない。
+  fireEvent.change(within(dialog).getByLabelText("環境変数名 1"), { target: { value: "TOKEN" } });
+  await click(button(dialog, "保存"));
+  expect(within(dialog).getByRole("alert").textContent).toContain("「SERVICE_TOKEN」");
+  expect(calls("save_app_settings")).toHaveLength(0);
+
+  // チェックを戻せば、保存済みの値を使い続ける。
+  fireEvent.change(within(dialog).getByLabelText("環境変数名 1"), { target: { value: "SERVICE_TOKEN" } });
+  await click(secret);
+  await click(button(dialog, "保存"));
+  expect(calls("save_app_settings")[0][1]).toMatchObject({ draft: { config: { env: {} }, protectedEnv: { SERVICE_TOKEN: null } } });
+
+  await click(button(row("apiアプリ"), "設定"));
+  const again = screen.getByRole("dialog", { name: "apiアプリの設定" });
+  await click(within(again).getByRole("checkbox", { name: "機密値" }));
+  fireEvent.change(within(again).getByLabelText("環境変数の値 1"), { target: { value: "plain" } });
+  await click(button(again, "保存"));
+  expect(calls("save_app_settings")[1][1]).toMatchObject({ draft: { config: { env: { SERVICE_TOKEN: "plain" } }, protectedEnv: {} } });
+});
+
 test("稼働中の登録を削除しても停止は要求しない", async () => {
   handlers.app_settings = () => ({ revision: "known", config: formData, protectedEnv: [], configError: null });
   handlers.delete_app_settings = () => {

@@ -1290,6 +1290,13 @@ fn settings_round_trip_with_dpapi_and_do_not_stop_a_deleted_app() {
     let mut invalid_path = change.clone();
     invalid_path["config"]["workingDirectory"] = json!(sandbox.work().join("missing"));
     assert_eq!(save(&invalid_path).err().unwrap().code(), "config_invalid");
+    // 機密の指定だけを外しても、保存済みの値を空にしない。
+    let mut exposed = change.clone();
+    exposed["protectedEnv"] = json!({});
+    exposed["config"]["env"]["jpm_test_value"] = json!("");
+    let error = save(&exposed).err().unwrap();
+    assert_eq!(error.code(), "config_invalid");
+    assert!(error.to_string().contains("JPM_TEST_VALUE"), "{error}");
     change["config"]["name"] = json!("変更後");
     assert!(save(&change).unwrap().saved);
     let updated: Value = serde_json::from_str(&fs::read_to_string(&config_file).unwrap()).unwrap();
