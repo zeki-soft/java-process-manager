@@ -1,6 +1,6 @@
 //! 現在のユーザーだけが使える名前付きパイプ。
 
-use std::{ffi::c_void, io, ptr};
+use std::{ffi::c_void, io, os::windows::io::AsRawHandle, ptr};
 
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use windows_sys::{
@@ -9,10 +9,10 @@ use windows_sys::{
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-                SDDL_REVISION_1,
+                GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
             },
-            GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-            TOKEN_USER, TokenUser,
+            GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+            SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
         },
         System::Threading::{GetCurrentProcess, OpenProcessToken},
     },
@@ -30,7 +30,7 @@ pub fn default_pipe_name() -> io::Result<String> {
 }
 
 /// `first` が真なら、同じ名前のパイプが既にある場合に `PermissionDenied` を返す。
-pub(crate) fn create_server(name: &str, first: bool) -> io::Result<NamedPipeServer> {
+pub fn create_server(name: &str, first: bool) -> io::Result<NamedPipeServer> {
     let descriptor = SecurityDescriptor::current_user_only()?;
     let mut attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -46,12 +46,47 @@ pub(crate) fn create_server(name: &str, first: bool) -> io::Result<NamedPipeServ
     }
 }
 
+/// 接続先のパイプを、現在のユーザーが作ったか。
+///
+/// 所有者を他人の名義にするには管理者の権限が要るので、同じ名前のパイプを先に作った
+/// ほかのユーザーを見分けられる。
+pub(crate) fn is_owned_by_current_user(pipe: &impl AsRawHandle) -> io::Result<bool> {
+    let mut owner: PSID = ptr::null_mut();
+    let mut descriptor = ptr::null_mut();
+    // SAFETY: ハンドルは有効で、出力先はこの関数内の変数。
+    let status = unsafe {
+        GetSecurityInfo(
+            pipe.as_raw_handle(),
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status.cast_signed()));
+    }
+    // ownerはこの中を指すので、読み終えるまで残す。
+    let _descriptor = SecurityDescriptor(descriptor);
+    if owner.is_null() {
+        return Ok(false);
+    }
+    // SAFETY: 成功時、ownerは有効なSIDを指す。
+    Ok(unsafe { sid_to_string(owner) }? == current_user_sid()?)
+}
+
 struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
 
 impl SecurityDescriptor {
     /// 継承なしのDACLで、現在のユーザーだけにフルアクセスを許可する。
+    ///
+    /// 管理者として動かすと、既定の所有者はユーザー本人にならないので、明示する。
     fn current_user_only() -> io::Result<Self> {
-        let sddl: Vec<u16> = format!("D:P(A;;GA;;;{})", current_user_sid()?)
+        let user = current_user_sid()?;
+        let sddl: Vec<u16> = format!("O:{user}D:P(A;;GA;;;{user})")
             .encode_utf16()
             .chain([0])
             .collect();
@@ -134,16 +169,15 @@ fn check(result: i32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Security::{
-        ACCESS_ALLOWED_ACE, ACL, Authorization::GetSecurityInfo, Authorization::SE_KERNEL_OBJECT,
-        DACL_SECURITY_INFORMATION, GetAce,
+        ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, GetAce,
     };
 
     #[tokio::test]
     async fn pipe_grants_access_only_to_current_user() {
         let name = format!(r"\\.\pipe\java-manager-acl-{}", std::process::id());
         let server = create_server(&name, true).unwrap();
+        assert!(is_owned_by_current_user(&server).unwrap());
 
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut descriptor = std::ptr::null_mut();

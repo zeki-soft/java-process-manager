@@ -144,7 +144,8 @@ async fn stop_daemon(client: &Client) -> Result<(), CommandError> {
 
 #[cfg(test)]
 mod tests {
-    use tokio::{io::AsyncWriteExt, net::windows::named_pipe::ServerOptions};
+    use java_manager_core::pipe::create_server;
+    use tokio::io::AsyncWriteExt;
 
     use super::*;
 
@@ -154,7 +155,7 @@ mod tests {
         let client = Client::new(name.as_str());
         assert!(stop_daemon(&client).await.is_ok());
 
-        let mut server = ServerOptions::new().create(&name).unwrap();
+        let mut server = create_server(&name, true).unwrap();
         let refuse = tokio::spawn(async move {
             server.connect().await.unwrap();
             let reply = r#"{"error":{"code":"refused","message":"停止できません"}}"#;

@@ -70,6 +70,10 @@ impl Build {
             .current_dir(folder.unwrap_or(&app.working_directory))
             .env_remove(PIPE_ENV)
             .env_remove(HOME_ENV);
+        // 同じ名前の変数がWindows側にあっても渡さない。
+        for name in app.secret_env.keys() {
+            command.env_remove(name);
+        }
         if let Some(jdk) = &app.jdk {
             command.env("JAVA_HOME", jdk);
         }
@@ -174,7 +178,8 @@ mod tests {
     fn passes_app_environment_but_not_secrets() {
         let app: AppConfig = serde_json::from_value(json!({
             "id": "app", "workingDirectory": r"C:\work", "jdk": r"C:\jdk",
-            "env": { "PROFILE": "dev" }, "secretEnv": { "TOKEN": "encrypted" },
+            "env": { "PROFILE": "dev" },
+            "secretEnv": { "TOKEN": "encrypted", "java_home": "encrypted" },
             "build": { "command": "mvn package", "workingDirectory": r"C:\parent" }
         }))
         .unwrap();
@@ -184,12 +189,17 @@ mod tests {
         let env = |name: &str| {
             command
                 .get_envs()
-                .find(|(key, _)| *key == name)
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
                 .and_then(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
         };
         assert_eq!(env("PROFILE").as_deref(), Some("dev"));
         assert_eq!(env("JAVA_HOME").as_deref(), Some(r"C:\jdk"));
-        assert_eq!(env("TOKEN"), None);
+        // 設定していないだけだと、Windows側にある同じ名前の変数が渡ってしまう。
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == "TOKEN" && value.is_none())
+        );
         assert_eq!(
             command.get_current_dir(),
             Some(std::path::Path::new(r"C:\parent"))

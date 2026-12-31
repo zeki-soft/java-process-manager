@@ -7,12 +7,13 @@ use std::{
 use java_manager_core::{
     client::{Client, ClientError},
     paths::Paths,
+    pipe::create_server,
     protocol::PROTOCOL_VERSION,
     server::{ServeOutcome, serve},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::windows::named_pipe::{ClientOptions, NamedPipeClient, ServerOptions},
+    net::windows::named_pipe::{ClientOptions, NamedPipeClient},
     task::JoinHandle,
     time::{sleep, timeout},
 };
@@ -148,11 +149,20 @@ async fn ping_without_server_is_not_running() {
     assert_eq!(error.code(), "not_running");
 }
 
+/// ほかのユーザーが先に同じ名前のパイプを作っていても、要求を送らない。
+#[tokio::test]
+async fn refuses_a_pipe_owned_by_another_user() {
+    // どのWindowsにもある、システムのパイプ。
+    let client = Client::new(r"\\.\pipe\wkssvc");
+    let error = client.ping().await.unwrap_err();
+    assert_eq!(error.code(), "untrusted_daemon", "{error:?}");
+}
+
 /// 終了中の常駐プロセスにつながった場合は、起動し直せるよう「動いていない」と扱う。
 #[tokio::test]
 async fn connection_dropped_without_reply_is_not_running() {
     let name = unique_pipe();
-    let dying = ServerOptions::new().create(&name).unwrap();
+    let dying = create_server(&name, true).unwrap();
     let client = Client::new(name);
     let (result, ()) = tokio::join!(client.ping(), async {
         dying.connect().await.unwrap();
