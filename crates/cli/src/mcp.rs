@@ -945,7 +945,8 @@ fn validate_target(app_id: &str, policy: &Policy, write_op: bool) -> Result<(), 
 }
 
 async fn ensure_daemon(client: &Client) -> Result<(), Value> {
-    launch::ensure_running(client)
+    // クライアントが終わっても、起動したアプリを動かし続ける。
+    launch::ensure_running_apart(client)
         .await
         .map(|_| ())
         .map_err(from_client_error)
