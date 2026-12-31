@@ -888,6 +888,11 @@ pre {
   color: #f87171;
 }
 
+.dock-banner.info {
+  background: #1a2331;
+  color: var(--console-muted);
+}
+
 .dock-empty {
   padding: 0.75rem 1rem;
   color: var(--console-muted);
@@ -995,6 +1000,24 @@ pre {
 
 .preview-dock .log-search-count {
   color: var(--console-muted);
+}
+
+.log-search-bar .search-option {
+  font-family: var(--font-mono);
+  padding-inline: 0.4rem;
+}
+
+.log-search-bar [aria-invalid="true"] {
+  border-color: var(--bad) !important;
+}
+
+.log-pattern-error {
+  color: var(--bad);
+  font-size: 0.85em;
+}
+
+.preview-dock .log-pattern-error {
+  color: #f87171;
 }
 
 /* Statusbar */

@@ -1,8 +1,13 @@
 import { type MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from "react";
-import { type AppOverview, type LogPage, type LogStream, logPage, logRuns, toBackendError } from "./backend";
+import {
+  type AppOverview, type LogLine, type LogPage, type LogStream,
+  logPage, logRuns, openLogFolder, toBackendError,
+} from "./backend";
 import { latestRun } from "./build";
 import { appState } from "./format";
-import { LogConsole, LogSearchBar, useLogSearch } from "./LogView";
+import { isNarrowed, LogConsole, LogSearchBar, useLogFilter, useLogSearch } from "./LogView";
+
+const NO_LINES: LogLine[] = [];
 
 type Props = {
   apps: AppOverview[];
@@ -32,12 +37,21 @@ export function LogPreviewPane({
   const [page, setPage] = useState<LogPage | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const search = useLogSearch(page?.text ?? "");
+  const [folderError, setFolderError] = useState<string | null>(null);
+  const [run, setRun] = useState<string | null>(null);
+  const filter = useLogFilter();
+  const { applied } = filter;
+  const search = useLogSearch(filter, page?.lines ?? NO_LINES, page?.patternError ?? null);
 
   useEffect(() => {
     setPage(null);
     setLoaded(false);
     setError(null);
+    setFolderError(null);
+    setRun(null);
+  }, [appId, stream]);
+
+  useEffect(() => {
     if (!appId) return;
 
     let active = true;
@@ -47,8 +61,9 @@ export function LogPreviewPane({
         const runs = await logRuns(appId);
         if (!active) return;
         const latest = latestRun(runs);
-        const next = latest ? await logPage(appId, latest, stream, null, null) : null;
+        const next = latest ? await logPage(appId, latest, stream, null, null, applied) : null;
         if (!active) return;
+        setRun(latest ?? null);
         setPage(next);
         setLoaded(true);
         setError(null);
@@ -68,7 +83,16 @@ export function LogPreviewPane({
       active = false;
       clearTimeout(timer);
     };
-  }, [appId, stream, follow]);
+  }, [appId, stream, follow, applied]);
+
+  const openFolder = async (id: string) => {
+    setFolderError(null);
+    try {
+      await openLogFolder(id, run);
+    } catch (err) {
+      setFolderError(toBackendError(err).message);
+    }
+  };
 
   const startResize = (event: ReactMouseEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -163,6 +187,11 @@ export function LogPreviewPane({
             折り返し
           </button>
           {app && (
+            <button type="button" className="btn-ghost" onClick={() => void openFolder(app.id)}>
+              フォルダを開く
+            </button>
+          )}
+          {app && (
             <button
               type="button"
               className="btn-ghost"
@@ -183,12 +212,18 @@ export function LogPreviewPane({
       </div>
       <div className="dock-body">
         {error && <p className="dock-banner error" role="alert">{error}</p>}
+        {folderError && <p className="dock-banner error" role="alert">{folderError}</p>}
+        {isNarrowed(applied) && page && page.totalLines > 0 && (
+          <p className="dock-banner info" role="status">
+            最新の64KBだけを絞り込んでいます。ログ全体から探すには「詳細ログ…」を開いてください。
+          </p>
+        )}
         {page?.warning && <p className="dock-banner" role="status">{page.warning}</p>}
         {!app ? (
           <p className="dock-empty">
             登録したアプリを選択すると、最新のコンソールログをここにプレビュー表示します。
           </p>
-        ) : page?.text ? (
+        ) : page && page.totalLines > 0 ? (
           <LogConsole
             search={search}
             viewport={viewport}

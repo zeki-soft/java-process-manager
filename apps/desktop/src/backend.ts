@@ -177,13 +177,35 @@ export type SettingsPath = "jdk" | "jar" | "workingDirectory" | "worktreePath" |
 
 export type LogStream = "stdout" | "stderr";
 export type LogRun = { id: string; startedAt: string | null };
-export type LogPage = {
+export type LogFilter = {
+  query: string;
+  caseSensitive: boolean;
+  regex: boolean;
+  /** `query` に一致する行だけを残す。 */
+  matchesOnly: boolean;
+  /** このレベル以上の行だけを残す。 */
+  minLevel: "warn" | "error" | null;
+};
+/** `matches` は、色のコードを除いた文字列での位置。 */
+export type LogLine = { text: string; matches: [number, number][] };
+export type LogLines = {
+  lines: LogLine[];
+  /** 絞り込む前の行数。 */
+  totalLines: number;
+  patternError: string | null;
+  warning: string | null;
+};
+/** 起動のログ全体から探した結果。 */
+export type LogSearchResult = LogLines & {
+  /** 条件に合う行の総数。`lines` に入りきらないことがある。 */
+  matchedLines: number;
+  revision: string;
+};
+export type LogPage = LogLines & {
   segments: { part: number | null; bytes: number }[];
-  text: string;
   start: number;
   end: number;
   size: number;
-  warning: string | null;
 };
 
 /** 常駐プロセスに接続する。動いていなければ起動する。ほかの呼び出しは起動しない。 */
@@ -204,8 +226,13 @@ export const deleteAppSettings = (id: string, revision: string) =>
   invoke<{ deleted: boolean }>("delete_app_settings", { id, revision });
 export const pickAppPath = (field: SettingsPath) => invoke<string | null>("pick_app_path", { field });
 export const logRuns = (id: string) => invoke<LogRun[]>("log_runs", { id });
-export const logPage = (id: string, run: string, stream: LogStream, part: number | null, end: number | null) =>
-  invoke<LogPage>("log_page", { id, run, stream, part, end });
+export const logPage = (id: string, run: string, stream: LogStream, part: number | null, end: number | null, filter: LogFilter) =>
+  invoke<LogPage>("log_page", { id, run, stream, part, end, filter });
+/** `known` は前回の `revision`。ログが増えていなければ `null` を返す。 */
+export const searchLog = (id: string, run: string, stream: LogStream, filter: LogFilter, known: string | null) =>
+  invoke<LogSearchResult | null>("search_log", { id, run, stream, filter, known });
+/** `run` がなければ、アプリのログ全体の置き場所を開く。 */
+export const openLogFolder = (id: string, run: string | null) => invoke("open_log_folder", { id, run });
 export const saveLogText = (text: string) => invoke<boolean>("save_log_text", { text });
 /** 起動時刻は、確認した相手と同じかの照合に使う。 */
 export const stopExternal = (pid: number, startedAt: string) =>
