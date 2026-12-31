@@ -94,7 +94,7 @@ npm run build:installer
 
 ## 画面の使い方
 
-- **登録したアプリ**: 停止中のものも含めて表示し、起動・停止・再起動ができます。上のボタンで、状態ごとに絞り込めます。登録のしかたは「[Javaアプリの登録と操作](#javaアプリの登録と操作)」を見てください。
+- **登録したアプリ**: 停止中のものも含めて表示し、起動・停止・再起動ができます。上のボタンで、状態ごとに絞り込めます。[グループ](#グループと一括操作)を設定すると、まとめて表示・操作できます。登録のしかたは「[Javaアプリの登録と操作](#javaアプリの登録と操作)」を見てください。
 - **そのほかのJava**: このツールで起動していないJavaです。確認のうえ、強制終了だけができます。
 - 一覧は2秒ごとに更新します。「最新ではありません」と出ている間は操作できません。「再接続」を押すと、常駐プロセスを起動してつなぎ直します。
 - 停止を頼んで10秒たっても終わらないときは、「強制終了」ボタンが出ます。
@@ -116,7 +116,7 @@ npm run build:installer
 
 - ウィンドウを閉じると画面が隠れ、Windowsの通知領域で動作を続けます。最初の一度は通知で案内します。アイコンが見つからない場合は、タスクバーの「隠れているインジケーターを表示」から開けます。
 - アイコンの左クリック、または右クリックメニューの「Java Process Manager を開く」で画面を表示します。GUIをもう一度起動したときも、すでにある画面が開きます。
-- 右クリックメニューから、登録したアプリを起動・停止・再起動できます。「停止」は正常終了を待ちます。必要に応じて管理画面から強制終了できます。
+- 右クリックメニューから、登録したアプリを起動・停止・再起動できます。「停止」は正常終了を待ちます。必要に応じて管理画面から強制終了できます。「一括操作」では、すべてのアプリまたは[グループ](#グループと一括操作)ごとに操作できます。
 - アイコンにマウスを重ねると、実行中・停止・異常終了の件数を確認できます。異常終了したアプリがある間はアイコンに赤い印が付きます。実行中のアプリの異常終了や、トレイからの操作の失敗はWindowsの通知で知らせます。[自動再起動](#異常終了したときの自動再起動)を設定したアプリは、上限まで失敗したときだけ知らせます。操作の失敗理由は管理画面で確認できます。
 - メニューの「終了」はGUIとトレイを終了します。常駐プロセスとJavaアプリは動き続け、CLIで操作できます。常駐プロセスを終了するには `java-manager.exe daemon stop` を使います。このコマンドを実行してもJavaアプリは動き続けます。
 - **ログオン時の自動起動**: 管理画面ヘッダーまたはトレイメニューの「Windowsログオン時に自動起動」でON/OFFを切り替えられます。ONにすると `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` に `--minimized` 付きで登録され、Windowsログオン時にウィンドウを開かず通知領域に常駐します。トレイアイコンからいつでも管理画面を開けます。
@@ -125,7 +125,7 @@ npm run build:installer
 
 ```powershell
 ./target/release/java-manager.exe ping          # 接続を確認する（動いていなければ起動する）
-./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":9,"version":"0.1.0"}
+./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":12,"version":"0.1.0"}
 ./target/release/java-manager.exe list          # 実行中のJavaプロセスを一覧にする
 ./target/release/java-manager.exe list --json
 ./target/release/java-manager.exe list --all --json # 停止中を含む登録済みアプリと外部起動のJava
@@ -133,6 +133,8 @@ npm run build:installer
 ./target/release/java-manager.exe status my-app --json
 ./target/release/java-manager.exe restart my-app
 ./target/release/java-manager.exe stop my-app
+./target/release/java-manager.exe start --group backend # グループのアプリをまとめて起動する（stop・restartも同じ）
+./target/release/java-manager.exe stop --all     # 動いているアプリをすべて停止する
 ./target/release/java-manager.exe logs my-app --tail 100 --json
 ./target/release/java-manager.exe daemon start  # 常駐プロセスを起動する
 ./target/release/java-manager.exe daemon status # 常駐プロセスが動いているか確認する（起動しない）
@@ -147,7 +149,7 @@ npm run build:installer
 | 1 | 失敗 |
 | 2 | 引数の誤り（`invalid_arguments`） |
 
-自動化では終了コードと`error.code`で結果を判断します。主なコードは、登録IDが見つからない`app_not_found`、二重起動の`already_running`、起動前のポート重複の`port_conflict`、正常終了の時間切れの`stop_timeout`、権限不足の`access_denied`、確認が必要な`confirmation_required`です。旧版との`protocol_mismatch`が出たら、`daemon stop`のあとで再接続してください。
+自動化では終了コードと`error.code`で結果を判断します。主なコードは、登録IDが見つからない`app_not_found`、二重起動の`already_running`、起動前のポート重複の`port_conflict`、正常終了の時間切れの`stop_timeout`、権限不足の`access_denied`、確認が必要な`confirmation_required`、[一括操作](#グループと一括操作)の一部が失敗した`partial_failure`です。旧版との`protocol_mismatch`が出たら、`daemon stop`のあとで再接続してください。
 
 ### `list`の結果
 
@@ -308,6 +310,7 @@ Gitリポジトリ内の作業フォルダを指定すると、リポジトリ�
 | `jar` | どちらか | jarのパス。相対パスは作業フォルダが基準 |
 | `classpath`と`mainClass` | どちらか | `["classes", "lib/*"]`と`"com.example.Main"`のように指定 |
 | `name` | | 表示名 |
+| `group` | | まとめて表示・操作するためのグループ。1〜40文字で、大文字と小文字を区別する。「[グループと一括操作](#グループと一括操作)」を参照 |
 | `jdk` | | JDKのフォルダ。省略すると`JAVA_HOME`、PATHの順に探す |
 | `jvmOptions`、`args`、`env` | | JVMオプション、アプリの引数、環境変数 |
 | `logRetentionDays` | | 保存済みログの保持期間。1〜365日で、既定は7日 |
@@ -329,6 +332,42 @@ Gitリポジトリ内の作業フォルダを指定すると、リポジトリ�
 - **`restart`**: `stop`と同じように止めてから起動します。止まらなければ、起動せずにエラーになります。
 
 `status --json`の`state`は、`running`（実行中）、`stopped`（停止）、`failed`（頼んでいないのに0以外で終了）のどれかです。`stdoutLog`と`stderrLog`は、その起動の最新ファイルのパスです。分割したファイルや以前の起動は「[コンソールログ](#コンソールログ)」から参照できます。
+
+### グループと一括操作
+
+設定の「グループ」（`group`）に同じ名前を付けたアプリを、まとめて起動・停止・再起動できます。1つのアプリが入れるグループは1つです。
+
+```powershell
+./target/release/java-manager.exe start --group backend --wait
+./target/release/java-manager.exe restart --group backend
+./target/release/java-manager.exe stop --all
+```
+
+- 対象のアプリを同時に操作します。起動の順番は決められません。データベースなどより先に起動すると落ちるアプリには、[自動再起動](#異常終了したときの自動再起動)を設定してください。
+- 起動は実行中のアプリを、停止は動いていないアプリを「対象外」として飛ばします。再起動は実行中のアプリだけが対象で、止まっているアプリは起動しません。
+- 停止すると、自動再起動を待っているアプリの予定も取りやめます。`stop --all`は、登録を消した後も動いているアプリも止めます。
+- 同時に起動するアプリの予定ポートが重なる場合は、先に登録したほうだけを起動し、もう一方は`port_conflict`にします。`--allow-port-conflict`を付けると、重複を調べずに起動します。
+- 一部が失敗しても、残りのアプリの操作は続けます。1つでも失敗すると、CLIの終了コードは1、`error.code`は`partial_failure`になります。グループが見つからなければ`group_not_found`になり、何も操作しません。
+
+`--json`の結果には、アプリごとの`outcome`（`succeeded`・`skipped`・`failed`）が入ります。`status`は、成功なら操作後、対象外なら操作前の状態です。
+
+```json
+{
+  "error": { "code": "partial_failure", "message": "1個のアプリを起動できませんでした（成功1、対象外1、失敗1）" },
+  "operation": "start",
+  "group": "backend",
+  "succeeded": 1,
+  "skipped": 1,
+  "failed": 1,
+  "results": [
+    { "id": "api", "name": "受注API", "outcome": "succeeded", "status": { "id": "api", "state": "running", "pid": 5616 } },
+    { "id": "auth", "name": "認証", "outcome": "skipped", "status": { "id": "auth", "state": "running", "pid": 4120 } },
+    { "id": "batch", "name": "集計", "outcome": "failed", "error": { "code": "port_conflict", "message": "..." } }
+  ]
+}
+```
+
+`status`には、ほかに`status <app-id> --json`と同じ項目が入ります。
 
 ### 起動完了の確認
 
