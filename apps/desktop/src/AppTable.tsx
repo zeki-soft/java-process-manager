@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from "react";
 import { type AppOverview, type BackendError, gitLabel, restartApp, startApp, stopApp, toBackendError } from "./backend";
-import { formatExitCode, formatPorts, formatTime } from "./format";
+import { appState, formatExitCode, formatPorts, formatTime } from "./format";
 
 const FILTERS = [
   ["all", "すべて"],
@@ -8,7 +8,6 @@ const FILTERS = [
   ["stopped", "停止"],
   ["failed", "異常終了"],
 ] as const;
-const STATE_LABELS = { running: "実行中", stopped: "停止", failed: "異常終了" } as const;
 /** まだ動いていることを前提にした失敗。終了したら当てはまらない。 */
 const STOP_FAILURES = ["stop_timeout", "stop_failed"];
 
@@ -283,9 +282,11 @@ function AppRow({ app, selected, pending, failure, disabled, onSelect, showLogs,
 function State({ app, pending }: { app: AppOverview; pending: string | undefined }) {
   if (pending) return <span className="state busy">{pending}</span>;
   if (app.configError && app.state === "stopped") return <span className="state failed">設定エラー</span>;
+  const { kind, label, note } = appState(app);
   return (
     <>
-      <span className={`state ${app.state}`}>{STATE_LABELS[app.state]}</span>
+      <span className={`state ${kind}`}>{label}</span>
+      {note && <small>{note}</small>}
       {app.state === "failed" && (
         <small>
           終了コード {formatExitCode(app.exitCode)}・{formatTime(app.exitedAt)}

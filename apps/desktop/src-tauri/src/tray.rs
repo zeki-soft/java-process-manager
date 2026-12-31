@@ -9,7 +9,7 @@ use std::{
 };
 
 use java_manager_core::{
-    apps::{AppState, Overview},
+    apps::{AppState, Overview, Readiness},
     client::{Client, ClientError},
     paths::Paths,
 };
@@ -90,13 +90,19 @@ struct Entry {
     id: String,
     name: String,
     state: AppState,
+    readiness: Option<Readiness>,
     config_error: bool,
 }
 
 impl Entry {
     fn label(&self) -> String {
         let state = match self.state {
-            AppState::Running => "● 実行中",
+            AppState::Running => match self.readiness {
+                None => "● 実行中",
+                Some(Readiness::Starting) => "◌ 起動中・準備待ち",
+                Some(Readiness::Ready) => "● 稼働中",
+                Some(Readiness::TimedOut) => "▲ 準備未確認・時間切れ",
+            },
             AppState::Stopped if self.config_error => "▲ 設定エラー",
             AppState::Stopped => "○ 停止",
             AppState::Failed => "▲ 異常終了",
@@ -214,6 +220,7 @@ async fn read_overview(
                 id: app.status.id.clone(),
                 name: app.status.name.clone(),
                 state: app.status.state,
+                readiness: app.status.readiness,
                 config_error: app.config_error.is_some() || !app.registered,
             })
             .collect()
@@ -560,6 +567,7 @@ mod tests {
             id: id.to_owned(),
             name: id.to_owned(),
             state,
+            readiness: None,
             config_error: false,
         }
     }
@@ -581,6 +589,27 @@ mod tests {
 
         assert_eq!(crashed, ["api"]);
         assert_eq!(new_crashes(&current, &current).count(), 0);
+    }
+
+    #[test]
+    fn labels_running_apps_by_readiness() {
+        let label = |readiness| {
+            Entry {
+                readiness,
+                ..app("api", AppState::Running)
+            }
+            .label()
+        };
+        assert_eq!(label(None), "api（● 実行中）");
+        assert_eq!(
+            label(Some(Readiness::Starting)),
+            "api（◌ 起動中・準備待ち）"
+        );
+        assert_eq!(label(Some(Readiness::Ready)), "api（● 稼働中）");
+        assert_eq!(
+            label(Some(Readiness::TimedOut)),
+            "api（▲ 準備未確認・時間切れ）"
+        );
     }
 
     #[test]
