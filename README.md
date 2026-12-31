@@ -314,7 +314,7 @@ IDEやターミナルから起動したJavaの「登録…」を押すと、JDK�
 
 ### 接続設定をコピーする
 
-管理画面の「MCP接続…」で、実際の `java-manager.exe` のパスが入った設定をコピーできます。Claude Code（コマンドか `.mcp.json`）とCodex（`config.toml`）に対応しています。「参照だけ」にすると `--read-only`、「選んだアプリだけ」にすると `--allow-app` が付きます。管理画面を別のフォルダへ移したら、設定を入れ直してください。
+管理画面の「MCP接続…」で、実際の `java-manager.exe` のパスが入った設定をコピーできます。Claude Code（コマンドか `.mcp.json`）、Codex（`config.toml`）、Antigravity（コマンドか `mcp_config.json`）に対応しています。「参照だけ」にすると `--read-only`、「選んだアプリだけ」にすると `--allow-app` が付きます。管理画面を別のフォルダへ移したら、設定を入れ直してください。
 
 MCPクライアントが一部の環境変数しか渡さなくても、常駐プロセスは、Windowsに登録されたシステムとユーザーの環境変数（`JAVA_HOME`など）を補って起動します。常駐プロセスが動いている間に環境変数を変えたときは、`java-manager.exe daemon stop`で止めてください。次に使うときに、新しい値で起動します。
 
@@ -347,6 +347,27 @@ claude mcp add --scope user java-process-manager -- "C:\path\to\java-manager.exe
 `--scope user` を付けないと、実行したフォルダだけの設定になります。パスに空白が入る場合があるので、引用符で囲んでください。
 
 プロジェクトの `.mcp.json` に書く場合:
+
+```json
+{
+  "mcpServers": {
+    "java-process-manager": {
+      "command": "C:\\path\\to\\java-manager.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### Antigravity の接続設定例
+
+Antigravity CLIのコマンドで追加する場合:
+
+```powershell
+agy mcp add java-process-manager -- "C:\path\to\java-manager.exe" mcp
+```
+
+コマンドは `%USERPROFILE%\.gemini\config\mcp_config.json` に書き込みます。Antigravity IDEも同じファイルを読みます。手で書く場合:
 
 ```json
 {

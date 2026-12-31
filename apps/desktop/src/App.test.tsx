@@ -1098,6 +1098,12 @@ test("MCPの接続設定を選んでコピーする", async () => {
   expect(within(dialog).getByLabelText("設定の文").textContent).toContain(
     'args = ["mcp", "--read-only", "--allow-app", "api", "--allow-app", "batch"]',
   );
+  await click(button(dialog, "Antigravity CLI"));
+  expect(within(dialog).getByLabelText("設定の文").textContent).toBe(
+    `agy mcp add java-process-manager -- "${path}" mcp --read-only --allow-app api --allow-app batch`,
+  );
+  await click(button(dialog, "Antigravity (mcp_config.json)"));
+  expect(within(dialog).getByText(/View raw config/)).toBeTruthy();
 
   // 登録が消えたアプリは含めない。
   data = { ...data, apps: data.apps.filter((item) => item.id === "admin") };

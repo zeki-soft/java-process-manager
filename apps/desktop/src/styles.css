@@ -1216,6 +1216,7 @@ dialog::backdrop {
 }
 
 .mcp-clients {
+  flex-wrap: wrap;
   margin-top: 0.5rem;
 }
 
