@@ -219,9 +219,9 @@ npm run build:installer
 |---|---|---|
 | `list_java_processes` | `includeStopped`（既定 `true`） | 登録済みアプリと外部 Java の一覧（`false` で実行中のみ） |
 | `get_java_process_status` | `appId` | 指定アプリの状態・PID・作業フォルダ・Git 情報・ログパス |
-| `start_java_application` | `appId`, `allowPortConflict` | 指定アプリの起動（ポート重複時は `port_conflict`） |
+| `start_java_application` | `appId`, `allowPortConflict`, `waitUntilReady` | 指定アプリの起動（ポート重複時は `port_conflict`）。`waitUntilReady: true` で[起動完了](#起動完了の確認)まで待つ |
 | `stop_java_application` | `appId`, `confirm`（必須 `true`）, `force` | 指定アプリの停止（通常は正常終了、`force: true` で強制終了） |
-| `restart_java_application` | `appId`, `allowPortConflict` | 指定アプリの再起動 |
+| `restart_java_application` | `appId`, `allowPortConflict`, `waitUntilReady` | 指定アプリの再起動 |
 | `get_java_application_logs` | `appId`, `tail`（1〜1000、既定 100） | 最新起動の `stdout` / `stderr` 末尾（`untrustedOutput: true` 付き） |
 | `set_java_process_name` | `pid`, `name`（1〜120文字、`null`/空文字で解除） | 実行中の Java プロセス（外部起動を含む）に任意の表示名を設定・変更・解除 |
 
@@ -235,7 +235,9 @@ npm run build:installer
 { "pid": 5616, "name": null }
 ```
 
-すべてのツールは `structuredContent` と `content[0].text` に同じ構造化 JSON を返します。成功時は `{"ok": true, "data": ...}`、失敗時は `isError: true` で `{"ok": false, "error": {"code": "...", "message": "..."}}` を返します（主なコード: `confirmation_required`、`read_only_mode`、`app_not_allowed`、`port_conflict`、`app_not_found`、`invalid_arguments`）。
+すべてのツールは `structuredContent` と `content[0].text` に同じ構造化 JSON を返します。成功時は `{"ok": true, "data": ...}`、失敗時は `isError: true` で `{"ok": false, "error": {"code": "...", "message": "..."}}` を返します（主なコード: `confirmation_required`、`read_only_mode`、`app_not_allowed`、`port_conflict`、`app_not_found`、`invalid_arguments`、`ready_timeout`）。
+
+`waitUntilReady` で待つ間は、同じ接続のほかの呼び出しも待ちます。クライアント側のツールの制限時間が `timeoutSeconds` より短い場合は、指定せずに起動し、`get_java_process_status` の `readiness` を確認してください。
 
 ### Codex の接続設定例
 
@@ -311,6 +313,7 @@ Gitリポジトリ内の作業フォルダを指定すると、リポジトリ�
 | `logRetentionDays` | | 保存済みログの保持期間。1〜365日で、既定は7日 |
 | `ports` | | 使用予定のTCPポート番号の配列。1〜65535で、保存時・一覧・起動前の重複確認に使う |
 | `git` | | 関連付けるGit情報（`repository`・`worktreePath`・`branch`）。省略時は作業フォルダから自動検出する |
+| `healthCheck` | | 起動完了の確かめ方。「[起動完了の確認](#起動完了の確認)」を参照 |
 | `secretEnv` | | 機密環境変数の暗号文。管理画面で設定する |
 
 環境変数の「機密値」を選ぶと、Windowsユーザー単位の暗号化（DPAPI）で値を保護し、`secretEnv` に暗号文を保存します。保存済みの機密値は編集画面の空欄を維持すれば引き継げます。既存の平文の環境変数は、同じ行で「機密値」を選び保存すると暗号化されます。通常の環境変数、アプリ引数、JVMオプションは平文で保存します。
@@ -319,12 +322,42 @@ Gitリポジトリ内の作業フォルダを指定すると、リポジトリ�
 
 ### 起動と停止
 
-- **`start`**: 起動から2秒間見守ります。その間に失敗すると、終了コードと出力の末尾を示します。
+- **`start`**: 起動から2秒間見守ります。その間に失敗すると、終了コードと出力の末尾を示します。`--wait`を付けると、[起動完了](#起動完了の確認)まで待ちます（`restart`も同じ）。
 - **`stop`**: アプリに正常終了を頼み（Ctrl+Cと同じ）、10秒待ちます。終わらなければエラーになり、アプリは動き続けます。
 - **`stop --force`**: 終了処理をさせず、子プロセスごと強制終了します。
 - **`restart`**: `stop`と同じように止めてから起動します。止まらなければ、起動せずにエラーになります。
 
 `status --json`の`state`は、`running`（実行中）、`stopped`（停止）、`failed`（頼んでいないのに0以外で終了）のどれかです。`stdoutLog`と`stderrLog`は、その起動の最新ファイルのパスです。分割したファイルや以前の起動は「[コンソールログ](#コンソールログ)」から参照できます。
+
+### 起動完了の確認
+
+Spring Bootなどは、起動してからリクエストを受け付けるまでに時間がかかります。`healthCheck`を設定すると、準備ができたかどうかを常駐プロセスが1秒ごとに確かめます。管理画面では、設定の「起動完了の確認」で指定できます。
+
+```json
+"healthCheck": { "type": "http", "url": "http://127.0.0.1:8080/actuator/health", "expectedStatus": 200, "timeoutSeconds": 60 }
+"healthCheck": { "type": "tcp", "port": 8080, "timeoutSeconds": 60 }
+```
+
+- **`http`**: `url`へGETを送り、応答が`expectedStatus`（既定は200）なら準備完了です。`url`に使えるのは、`http://`で始まるこのPC（`localhost`、`127.0.0.1`、`[::1]`）のURLだけです。リダイレクトは追いません。HTTPSのアプリには`tcp`を使ってください。
+- **`tcp`**: `port`で待ち受けが始まれば準備完了です。
+- どちらも、アプリ自身かその子プロセスが待ち受けているポートだけを対象にします。
+- `timeoutSeconds`は1〜600で、既定は60です。過ぎてもアプリは止めず、確認を続けます。
+- 一度準備ができたら、終了するまで確認しません。稼働中の監視には使えません。
+- 設定の変更は、次の起動から使われます。
+
+`status --json`などの`readiness`に、結果が入ります。`state`は`running`のままです。`healthCheck`を設定していないアプリと、動いていないアプリには`readiness`がありません。
+
+| `readiness` | 表示 | 意味 |
+|---|---|---|
+| `starting` | 起動中（準備待ち） | まだ準備ができていない |
+| `ready` | 稼働中 | 準備ができた |
+| `timedOut` | 準備未確認（時間切れ） | 時間内に確認できなかった。あとで準備ができれば`ready`になる |
+
+```powershell
+./target/release/java-manager.exe start my-app --wait --json
+```
+
+`--wait`は、時間切れなら`ready_timeout`（アプリは動き続けます）、準備の前に終了したら`app_start_failed`で失敗します。`healthCheck`がなければ、付けないときと同じです。
 
 ### このツールで起動していないJavaを止める
 
