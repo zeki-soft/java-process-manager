@@ -21,7 +21,7 @@ use crate::{
     git::GitInspection,
     java::ProcessList,
     logs::{LogMatches, LogQuery, LogTail},
-    pipe::default_pipe_name,
+    pipe::{default_pipe_name, is_owned_by_current_user},
     protocol::{DaemonInfo, Method, PROTOCOL_VERSION, Request, Response},
 };
 
@@ -42,6 +42,11 @@ pub enum ClientError {
         "常駐プロセスに接続する権限がありません。管理者として起動した常駐プロセスが残っている場合は、管理者のターミナルで `java-manager daemon stop` を実行してください"
     )]
     AccessDenied,
+    /// ほかのユーザーが同じ名前で待ち受けていると、要求に含まれる機密値を渡してしまう。
+    #[error(
+        "接続先が現在のユーザーの常駐プロセスだと確かめられないため、何も送らずに中止しました。管理者として起動した以前の版の常駐プロセスが残っている場合は、タスクマネージャーで java-managerd.exe を終了してください"
+    )]
+    UntrustedDaemon,
     #[error("常駐プロセスが時間内に応答しませんでした")]
     Timeout,
     #[error(
@@ -69,6 +74,7 @@ impl ClientError {
         match self {
             Self::NotRunning => "not_running",
             Self::AccessDenied => "access_denied",
+            Self::UntrustedDaemon => "untrusted_daemon",
             Self::Timeout => "timeout",
             Self::ProtocolMismatch => "protocol_mismatch",
             Self::Daemon { code, .. } => code,
@@ -323,7 +329,14 @@ impl Client {
         let deadline = Instant::now() + BUSY_TIMEOUT;
         loop {
             match ClientOptions::new().open(&self.pipe_name) {
-                Ok(pipe) => return Ok(pipe),
+                Ok(pipe) => {
+                    return match is_owned_by_current_user(&pipe) {
+                        Ok(true) => Ok(pipe),
+                        // 調べている間に、相手が終了した。
+                        Err(e) if is_disconnect(&e) => Err(ClientError::NotRunning),
+                        Ok(false) | Err(_) => Err(ClientError::UntrustedDaemon),
+                    };
+                }
                 Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
                     if Instant::now() >= deadline {
                         return Err(ClientError::Timeout);

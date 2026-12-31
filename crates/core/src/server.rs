@@ -86,9 +86,15 @@ async fn claim(pipe_name: &str) -> io::Result<Option<NamedPipeServer>> {
         }
         // 応答があれば、バージョン違いなどのエラーでも相手は動いている。
         match timeout_at(deadline, existing.ping()).await {
-            Err(_) | Ok(Ok(_) | Err(ClientError::ProtocolMismatch | ClientError::AccessDenied)) => {
-                return Ok(None);
-            }
+            Err(_)
+            | Ok(
+                Ok(_)
+                | Err(
+                    ClientError::ProtocolMismatch
+                    | ClientError::AccessDenied
+                    | ClientError::UntrustedDaemon,
+                ),
+            ) => return Ok(None),
             Ok(Err(_)) if Instant::now() >= deadline => return Ok(None),
             Ok(Err(_)) => sleep(Duration::from_millis(50)).await,
         }

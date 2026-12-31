@@ -16,7 +16,7 @@ CLI  (java-manager.exe) ─────────┘
 - 常駐プロセスは、GUIの起動時やCLIの実行時に自動で起動します（`daemon stop`を除く）。1ユーザーにつき1つだけ動きます。
 - GUIを閉じても、常駐プロセスは動き続けます。
 - 起動したJavaアプリは、GUIや常駐プロセスが止まっても動き続けます。次に起動した常駐プロセスが、管理を引き継ぎます。
-- 接続できるのは、同じPCの同じユーザーだけです。ネットワークのポートは開きません。
+- 接続できるのは、同じPCの同じユーザーだけです。ネットワークのポートは開きません。画面やCLIも、接続先が同じユーザーの常駐プロセスだと確かめてから要求を送ります。
 
 ## 必要なもの
 
@@ -196,7 +196,7 @@ IDEやターミナルから起動したJavaの「登録…」を押すと、JDK�
 | 1 | 失敗 |
 | 2 | 引数の誤り（`invalid_arguments`） |
 
-自動化では終了コードと`error.code`で結果を判断します。主なコードは、登録IDが見つからない`app_not_found`、二重起動の`already_running`、起動前のポート重複の`port_conflict`、正常終了の時間切れの`stop_timeout`、権限不足の`access_denied`、確認が必要な`confirmation_required`、[一括操作](#グループと一括操作)の一部が失敗した`partial_failure`、[ビルド](#ビルドしてから起動する)に失敗した`build_failed`です。旧版との`protocol_mismatch`が出たら、`daemon stop`のあとで再接続してください。
+自動化では終了コードと`error.code`で結果を判断します。主なコードは、登録IDが見つからない`app_not_found`、二重起動の`already_running`、起動前のポート重複の`port_conflict`、正常終了の時間切れの`stop_timeout`、権限不足の`access_denied`、接続先が同じユーザーの常駐プロセスだと確かめられない`untrusted_daemon`、確認が必要な`confirmation_required`、[一括操作](#グループと一括操作)の一部が失敗した`partial_failure`、[ビルド](#ビルドしてから起動する)に失敗した`build_failed`です。旧版との`protocol_mismatch`が出たら、`daemon stop`のあとで再接続してください。
 
 ### `list`の結果
 
@@ -462,7 +462,7 @@ JDKは、PCで見つかったものから選べます。`JAVA_HOME`、`PATH`、`
 - 失敗すると起動せず、`build_failed`と終了コード、出力の末尾を示します。制限時間を過ぎると`build_timeout`になります。
 - ビルド中は`status --json`などに`buildingSince`が入ります。「ビルドを中止」や`stop`で中止できます。CLIを途中で閉じても、ビルドと起動は続きます。`daemon stop`を実行すると、ビルドも中止します。
 - jarやクラスのフォルダがまだなくても、`build`があれば登録できます。一覧では「未ビルド」と表示します。
-- アプリの`env`と、`jdk`を指定していれば`JAVA_HOME`を引き継ぎます。機密環境変数は、ビルドの出力に残るおそれがあるため渡しません。
+- アプリの`env`と、`jdk`を指定していれば`JAVA_HOME`を引き継ぎます。機密環境変数は、ビルドの出力に残るおそれがあるため渡しません。同じ名前の変数がWindows側にあっても渡しません。
 - Gradleは、次のビルドを速くするためのプロセス（Gradle Daemon）を残します。一覧では「そのほかのJava」に表示されます。残したくない場合は、コマンドに`--no-daemon`を付けてください。
 - 残る出力は最新の1回分です。ログ画面の「最新のビルド」か`logs <app-id> --build`で読めます。
 
