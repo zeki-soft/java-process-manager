@@ -286,6 +286,25 @@ fn http_check(port: u16, timeout: u16) -> Value {
     })
 }
 
+/// 終了コードも、もう誰にも読めないか。終了しても、ほかの常駐プロセスが `list` などで
+/// 調べている間は読めるため、一覧から消えただけでは足りない。
+fn is_gone(pid: u64) -> bool {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    let pid = u32::try_from(pid).unwrap();
+    // SAFETY: 引数は値だけで、開けたハンドルはすぐに閉じる。
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return true;
+        }
+        CloseHandle(handle);
+    }
+    false
+}
+
 fn is_running(pid: u64) -> bool {
     let output = Command::new("tasklist")
         .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
@@ -936,7 +955,7 @@ fn app_survives_daemon_and_is_adopted() {
     sandbox.json(&["daemon", "stop"]);
     assert!(is_running(started["pid"].as_u64().unwrap()));
     fs::write(sandbox.work().join("exit.txt"), []).unwrap();
-    wait_until(|| (!is_running(other)).then_some(()));
+    wait_until(|| is_gone(other).then_some(()));
 
     assert_eq!(
         without_usage(&sandbox.json(&["status", "app"])),
