@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from "react";
 import { type AppOverview, type BackendError, gitLabel, restartApp, startApp, stopApp, toBackendError } from "./backend";
-import { appState, formatExitCode, formatPorts, formatTime, restartNote } from "./format";
+import { appState, formatClock, formatExitCode, formatPorts, formatTime, restartNote } from "./format";
 
 const FILTERS = [
   ["all", "すべて"],
@@ -180,6 +180,20 @@ function AppRow({ app, selected, pending, failure, disabled, onSelect, showLogs,
       </ul>,
     );
   }
+  if (app.autoRestart?.nextRetryAt) {
+    details.push(
+      <div key="waiting">
+        <p className="notice">{formatClock(app.autoRestart.nextRetryAt)}に自動で再起動します。</p>
+        <button
+          type="button"
+          disabled={locked}
+          onClick={() => run("取りやめ中…", "stop", () => stopApp(app.id, false))}
+        >
+          再起動をやめる
+        </button>
+      </div>,
+    );
+  }
   if (visibleError) {
     details.push(
       <div key="failure" role="alert">
@@ -267,25 +281,14 @@ function AppRow({ app, selected, pending, failure, disabled, onSelect, showLogs,
               </button>
             </>
           ) : (
-            <>
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={locked || app.configError !== null}
-                onClick={() => run("起動中…", "start", () => startApp(app.id))}
-              >
-                起動
-              </button>
-              {app.autoRestart?.nextRetryAt && (
-                <button
-                  type="button"
-                  disabled={locked}
-                  onClick={() => run("取りやめ中…", "stop", () => stopApp(app.id, false))}
-                >
-                  再起動をやめる
-                </button>
-              )}
-            </>
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={locked || app.configError !== null}
+              onClick={() => run("起動中…", "start", () => startApp(app.id))}
+            >
+              起動
+            </button>
           )}
         </td>
       </tr>

@@ -252,6 +252,7 @@ test("自動再起動の予定と結果を示し、待っている間は取り�
   expect(within(wait).getByText("再起動待ち")).toBeTruthy();
   expect(within(wait).getByText("1/3回目")).toBeTruthy();
   expect(within(wait).getByText(/ポートの重複/)).toBeTruthy();
+  expect(within(wait).getByText(/:00:04に自動で再起動します/)).toBeTruthy();
   expect(button(wait, "起動").disabled).toBe(false);
   const dead = row("deadアプリ");
   expect(within(dead).getByText("異常終了")).toBeTruthy();

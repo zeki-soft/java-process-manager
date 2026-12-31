@@ -13,6 +13,11 @@ export function formatTime(iso: string | null): string {
   return `${isToday ? "今日" : date.format(value)} ${time.format(value)}`;
 }
 
+/** 数秒後の予定にも使えるよう、秒まで示す。 */
+export function formatClock(iso: string): string {
+  return new Date(iso).toLocaleTimeString("ja-JP");
+}
+
 const STATES = {
   running: { label: "実行中" },
   stopped: { label: "停止" },
