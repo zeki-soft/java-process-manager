@@ -3,6 +3,7 @@
 
 mod autostart;
 mod log_commands;
+mod mcp_commands;
 mod settings_commands;
 mod tray;
 mod updater;
@@ -226,6 +227,7 @@ fn main() {
             log_commands::search_log,
             log_commands::open_log_folder,
             log_commands::save_log_text,
+            mcp_commands::mcp_server_path,
             settings_commands::app_settings,
             settings_commands::save_app_settings,
             settings_commands::delete_app_settings,
