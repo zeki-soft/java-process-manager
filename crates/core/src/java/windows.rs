@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     ffi::{OsString, c_void},
     io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     ptr,
@@ -124,9 +125,30 @@ pub fn product_version(path: &Path) -> Option<String> {
     }
 }
 
+/// 待ち受け中のTCPポート。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Listener {
+    pub pid: u32,
+    /// `0.0.0.0` と `::` は、すべてのアドレス。
+    pub address: IpAddr,
+    pub port: u16,
+}
+
 /// 待ち受け中のTCPポートを、PIDごとに昇順で返す。
 pub fn listening_ports() -> io::Result<HashMap<u32, Vec<u16>>> {
     let mut ports: HashMap<u32, Vec<u16>> = HashMap::new();
+    for listener in listeners()? {
+        ports.entry(listener.pid).or_default().push(listener.port);
+    }
+    for list in ports.values_mut() {
+        list.sort_unstable();
+        list.dedup();
+    }
+    Ok(ports)
+}
+
+pub fn listeners() -> io::Result<Vec<Listener>> {
+    let mut listeners = Vec::new();
     let v4 = tcp_table(AF_INET)?;
     let v6 = tcp_table(AF_INET6)?;
     // SAFETY: 表はそれぞれのアドレス種別の形式で、件数分の行が続く。
@@ -134,21 +156,25 @@ pub fn listening_ports() -> io::Result<HashMap<u32, Vec<u16>>> {
         let table = v4.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
         let rows = (&raw const (*table).table).cast::<MIB_TCPROW_OWNER_PID>();
         for row in std::slice::from_raw_parts(rows, (*table).dwNumEntries as usize) {
-            let port = u16::from_be(row.dwLocalPort as u16);
-            ports.entry(row.dwOwningPid).or_default().push(port);
+            listeners.push(Listener {
+                pid: row.dwOwningPid,
+                // メモリ上の並びが、そのままアドレスの順になっている。
+                address: Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()).into(),
+                port: u16::from_be(row.dwLocalPort as u16),
+            });
         }
         let table = v6.as_ptr().cast::<MIB_TCP6TABLE_OWNER_PID>();
         let rows = (&raw const (*table).table).cast::<MIB_TCP6ROW_OWNER_PID>();
         for row in std::slice::from_raw_parts(rows, (*table).dwNumEntries as usize) {
-            let port = u16::from_be(row.dwLocalPort as u16);
-            ports.entry(row.dwOwningPid).or_default().push(port);
+            listeners.push(Listener {
+                pid: row.dwOwningPid,
+                // IPv4のアドレスをIPv6の形で書いたものは、IPv4として扱う。
+                address: Ipv6Addr::from(row.ucLocalAddr).to_canonical(),
+                port: u16::from_be(row.dwLocalPort as u16),
+            });
         }
     }
-    for list in ports.values_mut() {
-        list.sort_unstable();
-        list.dedup();
-    }
-    Ok(ports)
+    Ok(listeners)
 }
 
 fn tcp_table(family: u16) -> io::Result<Vec<u32>> {

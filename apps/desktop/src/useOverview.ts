@@ -19,11 +19,11 @@ export function useOverview() {
   const latest = useRef(0);
   const connecting = useRef(false);
 
-  const read = useCallback(async (request: () => Promise<Overview>) => {
+  const read = useCallback(async (request: () => Promise<Overview | null>) => {
     const id = ++latest.current;
     try {
       const next = await request();
-      if (id !== latest.current) return;
+      if (id !== latest.current || !next) return;
       const now = new Date();
       setOverview(next);
       setLoad((last) => trackLoad(last, next, now.getTime()));
@@ -58,7 +58,11 @@ export function useOverview() {
     };
     void connect();
     timer = setTimeout(poll, POLL_INTERVAL_MS);
+    // 画面を開き直したら、次の更新を待たずに読む。
+    const onFocus = () => { if (!connecting.current) void refresh(); };
+    window.addEventListener("focus", onFocus);
     return () => {
+      window.removeEventListener("focus", onFocus);
       active = false;
       latest.current++;
       clearTimeout(timer);

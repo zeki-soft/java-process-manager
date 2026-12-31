@@ -4,9 +4,9 @@ mod import;
 mod mask;
 mod windows;
 pub use import::{ImportError, Imported, import};
-pub(crate) use windows::listening_ports;
+pub(crate) use windows::{Listener, listeners, listening_ports};
 
-use std::{io, path::Path};
+use std::{collections::HashMap, io, path::Path};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -50,7 +50,7 @@ pub struct JavaProcess {
     pub working_directory_missing: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessList {
     pub processes: Vec<JavaProcess>,
@@ -87,8 +87,11 @@ pub(crate) fn is_java(pid: u32) -> bool {
     matches!(windows::find_jvm(pid), Jvm::Loaded(_))
 }
 
-/// 現在のJavaプロセスを調べ、PIDの順に返す。
-pub fn list() -> io::Result<ProcessList> {
+/// PIDごとの、待ち受け中のTCPポート。調べられなければ `None`。
+pub type ListeningPorts = Option<HashMap<u32, Vec<u16>>>;
+
+/// 現在のJavaプロセスを調べ、PIDの順に返す。Java以外も含む、待ち受け中のポートも返す。
+pub fn list() -> io::Result<(ProcessList, ListeningPorts)> {
     let mut system = System::new().map_err(io::Error::other)?;
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
 
@@ -167,10 +170,11 @@ pub fn list() -> io::Result<ProcessList> {
             }
         })
         .collect();
-    Ok(ProcessList {
+    let list = ProcessList {
         processes,
         unreadable_count,
-    })
+    };
+    Ok((list, ports))
 }
 
 /// 起動からの秒数。時計を戻されても負にはしない。
@@ -267,7 +271,7 @@ mod tests {
     #[test]
     fn list_does_not_include_this_process() {
         let started = std::time::Instant::now();
-        let list = list().unwrap();
+        let (list, _) = list().unwrap();
         println!(
             "{} java, {} unreadable, {:?}",
             list.processes.len(),

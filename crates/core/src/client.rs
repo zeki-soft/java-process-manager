@@ -118,6 +118,12 @@ impl Client {
         self.request(Method::Overview).await
     }
 
+    /// `overview` から、プロセスを調べないと分からないもの（外部起動のJava、使用量、
+    /// 使用中のポート）を除いたもの。
+    pub async fn app_states(&self) -> Result<Overview, ClientError> {
+        self.request(Method::AppStates).await
+    }
+
     pub async fn start(&self, id: &str, options: LaunchOptions) -> Result<AppStatus, ClientError> {
         let id = id.to_owned();
         self.request(Method::Start { id, options }).await

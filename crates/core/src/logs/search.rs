@@ -5,6 +5,7 @@ use std::{
     collections::VecDeque,
     fs::File,
     io::{self, BufRead, BufReader, Read},
+    os::windows::fs::MetadataExt,
     path::PathBuf,
     sync::LazyLock,
 };
@@ -19,8 +20,8 @@ use crate::{apps::is_valid_id, paths::Paths};
 
 const MAX_LINES: usize = 1000;
 const MAX_RESULT_BYTES: usize = 1024 * 1024;
-/// 改行のない出力でも、これより長い行は分けて扱う。
-const MAX_LINE_BYTES: usize = 64 * 1024;
+/// 改行のない出力でも読み切れるよう、これより長い行は分けて調べる。行数は1行と数える。
+const MAX_LINE_BYTES: usize = MAX_RESULT_BYTES / 2;
 /// 画面が重くならないよう、強調する一致箇所の数を抑える。
 const MAX_HIGHLIGHTS: usize = 5000;
 const MAX_LINE_HIGHLIGHTS: usize = 200;
@@ -66,7 +67,7 @@ pub struct Found {
     /// 条件に合う行の総数。`lines` に入りきらないことがある。
     matched_lines: usize,
     total_lines: usize,
-    /// 調べたときのログの大きさ。同じなら、調べ直さなくてよい。
+    /// 調べたときの内容を見分ける値。同じなら、調べ直さなくてよい。
     revision: String,
     pattern_error: Option<String>,
     warning: Option<String>,
@@ -139,7 +140,11 @@ impl Source {
                 })
                 .unzip(),
             Self::Single(path) => match ordinary(path, false) {
-                Ok(metadata) => (vec![path.clone()], vec![metadata.len().to_string()]),
+                // ビルドのたびに書き直すので、同じ大きさの別の内容になることがある。
+                Ok(metadata) => {
+                    let revision = format!("{}@{}", metadata.len(), metadata.last_write_time());
+                    (vec![path.clone()], vec![revision])
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
                 Err(error) => return Err(error),
             },
@@ -151,13 +156,15 @@ impl Source {
 fn scan(files: &[PathBuf], filter: &Filter) -> io::Result<Found> {
     let mut selector = Selector::new(filter);
     let mut kept = Kept::default();
-    each_line(files, |line| selector.push(line, &mut kept))?;
+    each_line(files, |line, starts| {
+        selector.push_part(line, starts, &mut kept);
+    })?;
     selector.finish(&mut kept);
     let mut lines = Vec::from(kept.lines);
     limit_highlights(&mut lines);
     Ok(Found {
         lines,
-        matched_lines: kept.count,
+        matched_lines: selector.matched,
         total_lines: selector.total,
         revision: String::new(),
         pattern_error: selector.pattern_error,
@@ -165,11 +172,13 @@ fn scan(files: &[PathBuf], filter: &Filter) -> io::Result<Found> {
     })
 }
 
-/// 分割されたファイルをつなげて、1行ずつ渡す。
-pub(super) fn each_line(files: &[PathBuf], mut line: impl FnMut(&str)) -> io::Result<()> {
+/// 分割されたファイルをつなげて、1行ずつ渡す。2つ目は、行の始まりか。長い行を分けた
+/// 続きなら `false`。
+pub(super) fn each_line(files: &[PathBuf], mut line: impl FnMut(&str, bool)) -> io::Result<()> {
     let mut buffer = Vec::new();
     // 保存期間の整理で古いファイルが消えていると、文字の途中から始まることがある。
     let mut starts_mid_char = true;
+    let mut starts_line = true;
     for path in files {
         let file = match ordinary(path, false).and_then(|_| File::open(path)) {
             Ok(file) => file,
@@ -188,14 +197,15 @@ pub(super) fn each_line(files: &[PathBuf], mut line: impl FnMut(&str)) -> io::Re
             }
             let ended = buffer.ends_with(b"\n");
             if ended || buffer.len() == MAX_LINE_BYTES {
-                line(&line_text(&buffer, starts_mid_char, !ended));
+                line(&line_text(&buffer, starts_mid_char, !ended), starts_line);
                 starts_mid_char = !ended;
+                starts_line = ended;
                 buffer.clear();
             }
         }
     }
     if !buffer.is_empty() {
-        line(&line_text(&buffer, starts_mid_char, true));
+        line(&line_text(&buffer, starts_mid_char, true), starts_line);
     }
     Ok(())
 }
@@ -215,19 +225,18 @@ fn line_text(bytes: &[u8], starts_mid_char: bool, ends_mid_char: bool) -> String
 struct Kept {
     lines: VecDeque<Line>,
     bytes: usize,
-    count: usize,
 }
 
 pub(super) trait Output {
-    /// 条件に合う行。`has_level` は、その行にレベルが書かれているか。
-    fn add(&mut self, line: Line, has_level: bool);
+    /// 条件に合う行。`has_level` は、その行にレベルが書かれているか。`starts` は、行の
+    /// 始まりか。長い行を分けた続きなら `false`。
+    fn add(&mut self, line: Line, has_level: bool, starts: bool);
     /// 条件に合わない行。
-    fn skip(&mut self, _text: &str) {}
+    fn skip(&mut self, _text: &str, _starts: bool) {}
 }
 
 impl Output for Kept {
-    fn add(&mut self, line: Line, _: bool) {
-        self.count += 1;
+    fn add(&mut self, line: Line, _: bool, _: bool) {
         self.bytes += line.text.len();
         self.lines.push_back(line);
         while self.lines.len() > MAX_LINES || self.bytes > MAX_RESULT_BYTES {
@@ -240,7 +249,7 @@ impl Output for Kept {
 }
 
 impl Output for Vec<Line> {
-    fn add(&mut self, line: Line, _: bool) {
+    fn add(&mut self, line: Line, _: bool, _: bool) {
         self.push(line);
     }
 }
@@ -276,6 +285,9 @@ pub(super) struct Selector {
     /// 標準ロガーの日時の行。次の行を見るまで、レベルが決まらない。
     heading: Option<String>,
     total: usize,
+    matched: usize,
+    /// 今の行を、`matched` に数えたか。
+    counted: bool,
 }
 
 impl Selector {
@@ -292,50 +304,69 @@ impl Selector {
             level: None,
             heading: None,
             total: 0,
+            matched: 0,
+            counted: false,
         }
     }
 
     pub(super) fn push(&mut self, text: &str, output: &mut impl Output) {
+        self.push_part(text, true, output);
+    }
+
+    /// `starts` が偽なら、直前に渡した行の続きとして扱う。
+    pub(super) fn push_part(&mut self, text: &str, starts: bool, output: &mut impl Output) {
+        if !starts {
+            // 日時の行の続きなら、レベルを待たない。
+            self.finish(output);
+            return self.emit(text, false, false, output);
+        }
         self.total += 1;
         let plain = strip_ansi(text);
         let level = level_of(&plain);
         let heading = self.heading.take();
         if level.is_none() && HEADING.is_match(&plain) {
             if let Some(heading) = heading {
-                self.emit(&heading, false, output);
+                self.emit(&heading, false, true, output);
             }
             self.heading = Some(text.to_owned());
             return;
         }
         self.level = level.or(self.level);
         if let Some(heading) = heading {
-            self.emit(&heading, false, output);
+            self.emit(&heading, false, true, output);
         }
-        self.emit(text, level.is_some(), output);
+        self.emit(text, level.is_some(), true, output);
     }
 
     pub(super) fn finish(&mut self, output: &mut impl Output) {
         if let Some(heading) = self.heading.take() {
-            self.emit(&heading, false, output);
+            self.emit(&heading, false, true, output);
         }
     }
 
-    fn emit(&self, text: &str, has_level: bool, output: &mut impl Output) {
+    fn emit(&mut self, text: &str, has_level: bool, starts: bool, output: &mut impl Output) {
+        if starts {
+            self.counted = false;
+        }
         if self.min_level.is_some_and(|min| self.level < Some(min)) {
-            return output.skip(text);
+            return output.skip(text, starts);
         }
         let matches = match &self.pattern {
             Some(pattern) => find(pattern, &strip_ansi(text)),
             None => Vec::new(),
         };
         if self.matches_only && matches.is_empty() {
-            return output.skip(text);
+            return output.skip(text, starts);
+        }
+        if !self.counted {
+            self.counted = true;
+            self.matched += 1;
         }
         let line = Line {
             text: text.to_owned(),
             matches,
         };
-        output.add(line, has_level);
+        output.add(line, has_level, starts);
     }
 }
 
@@ -579,6 +610,43 @@ WARNING: careful";
         assert_eq!(missing.unwrap().total_lines, 0);
         assert!(search(&paths, "app", "../app", Stream::Stdout, &error, None).is_err());
         assert!(search(&paths, "../app", BUILD, Stream::Stdout, &error, None).is_err());
+    }
+
+    #[test]
+    fn long_lines_are_searched_whole_and_counted_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::in_folder(temp.path());
+        fs::create_dir_all(paths.logs_dir()).unwrap();
+        let (stdout, stderr) = paths.logs("app");
+        // 64KiBの境目をまたぐ言葉。
+        let long = "x".repeat(64 * 1024 - 3) + "needle";
+        fs::write(stdout, format!("{long}\nneedle\n")).unwrap();
+        // 分けて扱うほど長くても、1行は1行と数える。
+        let huge = "needle".to_owned() + &"x".repeat(MAX_LINE_BYTES) + "needle";
+        fs::write(stderr, format!("{huge}\nlast\n")).unwrap();
+        let query = filter(serde_json::json!({ "query": "needle", "matchesOnly": true }));
+        for (stream, matched) in [(Stream::Stdout, 2), (Stream::Stderr, 1)] {
+            let found = search(&paths, "app", LEGACY, stream, &query, None).unwrap();
+            let found = found.unwrap();
+            assert_eq!((found.matched_lines, found.total_lines), (matched, 2));
+        }
+    }
+
+    #[test]
+    fn build_log_replaced_with_the_same_size_is_searched_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::in_folder(temp.path());
+        let log = paths.build_log("app");
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let query = filter(serde_json::json!({ "query": "a", "matchesOnly": true }));
+        let run = |known: Option<&str>| search(&paths, "app", BUILD, Stream::Stdout, &query, known);
+        fs::write(&log, "a1\n").unwrap();
+        let first = run(None).unwrap().unwrap();
+        assert!(run(Some(&first.revision)).unwrap().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&log, "a2\n").unwrap();
+        let second = run(Some(&first.revision)).unwrap().unwrap();
+        assert_eq!(texts(&second.lines), ["a2"]);
     }
 
     #[test]

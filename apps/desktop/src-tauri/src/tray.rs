@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     env, fs,
     sync::Mutex,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use java_manager_core::{
@@ -37,7 +37,8 @@ thread_local! {
 
 #[derive(Default)]
 pub(crate) struct Shared {
-    refreshed_at: tokio::sync::Mutex<Option<Instant>>,
+    /// 遅れて届いた古い状態で表示を戻さないよう、1つずつ読む。
+    reading: tokio::sync::Mutex<()>,
     errors: Mutex<BTreeMap<String, CommandError>>,
 }
 
@@ -218,17 +219,12 @@ pub(crate) fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(INTERVAL).await;
-            let Some(window) = handle.get_webview_window("main") else {
+            if handle.get_webview_window("main").is_none() {
                 break;
-            };
-            if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false) {
-                continue;
             }
-            let shared = handle.state::<Shared>();
-            let mut last = shared.refreshed_at.lock().await;
-            // WebViewのタイマーが動いていれば、その更新を使う。
-            if last.is_none_or(|time| time.elapsed() >= INTERVAL) {
-                let _ = read_overview(&handle, &mut last).await;
+            // 画面が見えている間は、画面の定期更新を使う。
+            if !is_window_shown(&handle) {
+                refresh_states(&handle).await;
             }
         }
     });
@@ -247,18 +243,30 @@ pub(crate) fn show_window(app: &AppHandle) {
     }
 }
 
-pub(crate) async fn refresh(app: &AppHandle) -> Result<Overview, ClientError> {
-    let shared = app.state::<Shared>();
-    let mut last = shared.refreshed_at.lock().await;
-    read_overview(app, &mut last).await
+pub(crate) fn is_window_shown(app: &AppHandle) -> bool {
+    app.get_webview_window("main").is_some_and(|window| {
+        window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
+    })
 }
 
-async fn read_overview(
-    app: &AppHandle,
-    last: &mut Option<Instant>,
-) -> Result<Overview, ClientError> {
+/// 画面に出す内容を読み、通知領域にも反映する。
+pub(crate) async fn refresh(app: &AppHandle) -> Result<Overview, ClientError> {
+    let shared = app.state::<Shared>();
+    let _reading = shared.reading.lock().await;
     let result = async { Client::for_current_user()?.overview().await }.await;
-    *last = Some(Instant::now());
+    update(app, &result);
+    result
+}
+
+/// 通知領域に要る、登録したアプリの状態だけを読む。
+pub(crate) async fn refresh_states(app: &AppHandle) {
+    let shared = app.state::<Shared>();
+    let _reading = shared.reading.lock().await;
+    let result = async { Client::for_current_user()?.app_states().await }.await;
+    update(app, &result);
+}
+
+fn update(app: &AppHandle, result: &Result<Overview, ClientError>) {
     let entries = result.as_ref().ok().map(|overview| {
         overview
             .apps
@@ -277,7 +285,6 @@ async fn read_overview(
             .collect()
     });
     let _ = app.run_on_main_thread(move || with_tray(|tray| tray.update(entries)));
-    result
 }
 
 pub(crate) fn set_autostart_checked(enabled: bool) {
@@ -407,7 +414,7 @@ fn run_batch(app: &AppHandle, operation: Operation, group: &str) {
 }
 
 async fn finish(app: &AppHandle, ids: Vec<String>, failure: Option<String>) {
-    let _ = refresh(app).await;
+    refresh_states(app).await;
     let _ = app.run_on_main_thread(move || {
         with_tray(|tray| {
             for id in &ids {

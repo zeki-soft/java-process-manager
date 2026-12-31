@@ -137,6 +137,28 @@ test("登録したアプリと、そのほかのJavaを分けて表示する", a
   expect(within(external).queryByRole("button", { name: "再起動" })).toBeNull();
 });
 
+test("画面を隠している間は一覧を変えず、開き直したらすぐに読み直す", async () => {
+  await open();
+  handlers.overview = () => null;
+  await advance(4000);
+  expect(within(row("apiアプリ")).getByText("実行中")).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toBe("バックエンド接続済み");
+  handlers.overview = () => ({ ...data, apps: [app("api")] });
+  fireEvent.focus(window);
+  await advance(0);
+  expect(within(row("apiアプリ")).getByText("停止")).toBeTruthy();
+});
+
+test("JavaScriptの組み込みの名前と同じIDのアプリも操作できる", async () => {
+  data = { ...data, apps: [app("constructor")], trayErrors: {} };
+  await open();
+  const target = row("constructorアプリ");
+  expect(button(target, "設定").disabled).toBe(false);
+  expect(within(target).queryByRole("alert")).toBeNull();
+  await click(button(target, "起動"));
+  expect(calls("start_app")).toHaveLength(1);
+});
+
 test("CPU・メモリ使用量と稼働時間を表示する", async () => {
   data.external.push({ ...idea, pid: 77, name: "locked.exe", ports: [], startedAt: null, uptimeSeconds: null, cpuPercent: null, memoryBytes: null });
   await open();
@@ -368,6 +390,19 @@ test("自動再起動の予定と結果を示し、待っている間は取り�
   await click(button(wait, "再起動をやめる"));
   expect(calls("stop_app")).toEqual([["stop_app", { id: "wait", force: false }]]);
   expect(within(row("waitアプリ")).getByText("異常終了")).toBeTruthy();
+});
+
+test("閉じた欄に入力の誤りがあれば、保存を押したときに開いて示す", async () => {
+  handlers.app_settings = () => ({ revision: "known", config: formData, protectedEnv: [], configError: null });
+  await open();
+  await click(button(row("apiアプリ"), "設定"));
+  const input = within(screen.getByRole("dialog")).getByLabelText<HTMLInputElement>("ログの保持期間（日）");
+  const section = input.closest("details") as HTMLDetailsElement;
+  fireEvent.change(input, { target: { value: "999" } });
+  expect(section.open).toBe(false);
+  await click(button(screen.getByRole("dialog"), "保存"));
+  expect(section.open).toBe(true);
+  expect(calls("save_app_settings")).toHaveLength(0);
 });
 
 test("自動再起動を設定し、誤りがあれば保存しない", async () => {
@@ -1103,6 +1138,7 @@ test("JDKを探せなくても、パスを書いて保存できる", async () =>
 
 test("MCPの接続設定を選んでコピーする", async () => {
   const path = "C:\\Java Process Manager\\java-manager.exe";
+  data.apps.push(app("x --allow-app admin", { configError: "idが正しくありません" }));
   handlers.mcp_server_path = () => path;
   const writeText = vi.fn(async (_text: string) => {});
   vi.stubGlobal("navigator", { clipboard: { writeText } });
@@ -1122,6 +1158,8 @@ test("MCPの接続設定を選んでコピーする", async () => {
   expect(within(dialog).getByText("許可するアプリを選んでください。")).toBeTruthy();
   await click(within(dialog).getByRole("checkbox", { name: /batchアプリ/ }));
   await click(within(dialog).getByRole("checkbox", { name: /apiアプリ/ }));
+  // 空白の入ったIDは、別の引数になってしまうので選べない。
+  expect(within(dialog).queryByRole("checkbox", { name: /--allow-app/ })).toBeNull();
   await click(button(dialog, "Codex (config.toml)"));
   expect(within(dialog).getByLabelText("設定の文").textContent).toContain(
     'args = ["mcp", "--read-only", "--allow-app", "api", "--allow-app", "batch"]',

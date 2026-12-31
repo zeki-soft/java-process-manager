@@ -1675,6 +1675,29 @@ fn external_java_needs_confirmation() {
     let own = std::process::id().to_string();
     sandbox.error(&["stop", "--pid", &own, "--yes"], "process_not_found");
 
+    // 確認した後にPIDが使い回されていたら、別のプロセスなので止めない。
+    let client = Client::new(sandbox.pipe.as_str());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let process = runtime.block_on(client.list()).unwrap().processes;
+    let process = process
+        .into_iter()
+        .find(|process| process.pid == external.0.id())
+        .unwrap();
+    let earlier = process.started_at.unwrap() - chrono::Duration::seconds(5);
+    let error = runtime
+        .block_on(client.stop_external(process.pid, earlier))
+        .unwrap_err();
+    assert_eq!(error.code(), "process_not_found");
+    assert!(external.0.try_wait().unwrap().is_none());
+
+    // 画面を閉じている間の更新では、登録したアプリだけを調べる。
+    let states = runtime.block_on(client.app_states()).unwrap();
+    assert!(states.external.is_empty());
+    assert_eq!(states.apps[0].status.id, "app");
+
     let stopped = sandbox.json(&["stop", "--pid", &pid, "--yes"]);
     assert_eq!(stopped["stopped"], true);
     assert!(external.0.try_wait().unwrap().is_some());

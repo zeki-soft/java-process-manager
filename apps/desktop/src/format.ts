@@ -30,7 +30,7 @@ const STATES = {
   timedOut: { label: "準備未確認", note: "時間切れ" },
 } as const;
 
-/** jarがまだないだけで、ビルドすれば起動できる。 */
+/** jarやクラスがまだないだけで、ビルドすれば起動できる。 */
 export const isUnbuilt = (app: AppOverview) => app.canBuild === true && app.configError !== null;
 
 /** 起動完了の確認結果や、自動再起動の予定まで含めた状態。`kind` は表示のクラス名に使う。 */

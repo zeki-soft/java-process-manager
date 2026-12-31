@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::{
     AppError, build::Build, links::Link, readiness::HealthCheck, restart::AutoRestart, secret,
 };
-use crate::{git::GitConfig, paths::HOME_ENV, pipe::PIPE_ENV};
+use crate::{git::GitConfig, java::classpath_exists, paths::HOME_ENV, pipe::PIPE_ENV};
 
 const MAX_GROUP_CHARS: usize = 40;
 
@@ -102,7 +102,7 @@ impl AppConfig {
 
     /// 設定の検証や一覧表示は機密値を復号せずに行う。
     ///
-    /// `before_build` なら、ビルドで作られるjarがまだなくてもよい。
+    /// `before_build` なら、ビルドで作られるjarやクラスがまだなくてもよい。
     pub(super) fn prepare_command(&self, before_build: bool) -> Result<Command, AppError> {
         let invalid = |message: String| invalid(format!("アプリ「{}」: {message}", self.id));
         self.validate_environment()?;
@@ -183,6 +183,15 @@ impl AppConfig {
                 command.arg("-jar").arg(jar);
             }
             (None, Some(main_class)) if !self.classpath.is_empty() => {
+                if !before_build
+                    && self.build.is_some()
+                    && let Some(missing) = self.unbuilt_classes(main_class)
+                {
+                    return Err(invalid(format!(
+                        "クラスパスの項目が見つかりません: {}",
+                        missing.display()
+                    )));
+                }
                 command
                     .arg("-cp")
                     .arg(self.classpath.join(";"))
@@ -196,6 +205,21 @@ impl AppConfig {
         }
         command.args(&self.args);
         Ok(command)
+    }
+
+    /// ビルドで作られるはずの、まだないクラスパスの項目。
+    ///
+    /// Javaはない項目を無視するので、メインクラスがあれば、足りないとはみなさない。
+    fn unbuilt_classes(&self, main_class: &str) -> Option<PathBuf> {
+        let elements = || self.classpath.iter().flat_map(|part| part.split(';'));
+        let missing =
+            elements().find(|element| !classpath_exists(&self.working_directory, element))?;
+        let class = format!("{}.class", main_class.replace('.', "/"));
+        let found = elements().any(|element| {
+            let file = self.working_directory.join(element).join(&class);
+            file.is_file()
+        });
+        (!found).then(|| self.working_directory.join(missing))
     }
 
     fn validate_arguments(&self) -> Result<(), String> {
@@ -247,7 +271,7 @@ pub struct Summary {
     pub git: Option<GitConfig>,
     /// この登録では起動できない理由。
     pub error: Option<String>,
-    /// ビルドしてから起動できるか。jarがまだないだけなら、`error` があっても `true`。
+    /// ビルドしてから起動できるか。jarやクラスがまだないだけなら、`error` があっても `true`。
     pub can_build: bool,
     pub open_urls: Vec<Link>,
 }
@@ -321,11 +345,11 @@ pub(super) fn id_of(entry: &Value) -> Option<&str> {
 
 pub(super) fn lookup(file: &Path, entries: &[Value], id: &str) -> Result<AppConfig, AppError> {
     // 出力のファイル名に使うため、大文字と小文字だけが違うIDも重複とみなす。
-    let mut matches = entries
+    let matches: Vec<&Value> = entries
         .iter()
-        .filter(|entry| id_of(entry).is_some_and(|other| other.eq_ignore_ascii_case(id)));
-    let entry = matches.next().filter(|entry| entry["id"] == id);
-    let Some(entry) = entry else {
+        .filter(|entry| id_of(entry).is_some_and(|other| other.eq_ignore_ascii_case(id)))
+        .collect();
+    let Some(entry) = matches.iter().find(|entry| entry["id"] == id) else {
         let known: Vec<&str> = entries.iter().filter_map(id_of).collect();
         let known = if known.is_empty() {
             "登録はまだありません".to_owned()
@@ -340,15 +364,19 @@ pub(super) fn lookup(file: &Path, entries: &[Value], id: &str) -> Result<AppConf
             ),
         ));
     };
-    if matches.next().is_some() {
-        return Err(invalid(format!("アプリ「{id}」が重複して登録されています")));
+    if matches.len() > 1 {
+        let ids: Vec<&str> = matches.iter().filter_map(|entry| id_of(entry)).collect();
+        return Err(invalid(format!(
+            "アプリ「{id}」が重複して登録されています（{}）。大文字と小文字だけが違うIDも使えません",
+            ids.join(", ")
+        )));
     }
     if !is_valid_id(id) {
         return Err(invalid(format!(
             "アプリ「{id}」: idは半角英数字と「-」「_」「.」の64文字以内にし、英数字で始めてください"
         )));
     }
-    AppConfig::deserialize(entry).map_err(|e| invalid(format!("アプリ「{id}」: {e}")))
+    AppConfig::deserialize(*entry).map_err(|e| invalid(format!("アプリ「{id}」: {e}")))
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -443,6 +471,28 @@ mod tests {
     }
 
     #[test]
+    fn missing_classes_mean_unbuilt_only_when_the_app_can_be_built() {
+        let folder = tempfile::tempdir().unwrap();
+        let work = folder.path();
+        fs::create_dir(work.join("lib")).unwrap();
+        let app = |build: Value| {
+            config(
+                json!({ "id": "a", "jdk": jdk(), "classpath": ["classes;conf", "lib/*"],
+                "mainClass": "com.example.Main", "workingDirectory": work, "build": build }),
+            )
+        };
+        let buildable = app(json!({ "command": "build" }));
+        let error = buildable.prepare_command(false).unwrap_err();
+        assert!(error.message.contains("classes"), "{}", error.message);
+        assert!(buildable.prepare_command(true).is_ok());
+        assert!(app(Value::Null).prepare_command(false).is_ok());
+        // ビルドした後は、任意のフォルダ（conf）がなくても起動できる。
+        fs::create_dir_all(work.join("classes/com/example")).unwrap();
+        fs::write(work.join("classes/com/example/Main.class"), "").unwrap();
+        assert!(buildable.prepare_command(false).is_ok());
+    }
+
+    #[test]
     fn rejects_ambiguous_or_relative_settings() {
         let jdk = jdk();
         for value in [
@@ -476,6 +526,129 @@ mod tests {
         }
     }
 
+    const SCHEMA: &str = include_str!("../../../../schemas/apps.schema.json");
+    const README: &str = include_str!("../../../../README.md");
+
+    /// 知らない項目を渡したときのエラーから、読み取れる項目の名前を集める。
+    fn fields<T: serde::de::DeserializeOwned>(mut value: Value) -> Vec<String> {
+        value["?"] = json!(1);
+        let error = serde_json::from_value::<T>(value)
+            .err()
+            .unwrap()
+            .to_string();
+        let (_, expected) = error.split_once("expected").expect(&error);
+        let mut names: Vec<String> = expected
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn keys(properties: &Value) -> Vec<String> {
+        let mut names: Vec<String> = properties.as_object().unwrap().keys().cloned().collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn schema_lists_the_same_settings_and_defaults() {
+        let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+        let app = &schema["$defs"]["app"]["properties"];
+        let of = |name: &str| &app[name]["properties"];
+        assert_eq!(keys(app), fields::<AppConfig>(json!({})));
+        assert_eq!(keys(of("build")), fields::<Build>(json!({})));
+        assert_eq!(keys(of("autoRestart")), fields::<AutoRestart>(json!({})));
+        assert_eq!(keys(of("git")), fields::<GitConfig>(json!({})));
+        let link = &app["openUrls"]["items"]["properties"];
+        assert_eq!(keys(link), fields::<Link>(json!({})));
+        let checks = app["healthCheck"]["oneOf"].as_array().unwrap();
+        for (kind, sample) in [
+            (
+                "http",
+                json!({ "type": "http", "url": "http://localhost/" }),
+            ),
+            ("tcp", json!({ "type": "tcp", "port": 80 })),
+        ] {
+            let check = checks
+                .iter()
+                .map(|check| &check["properties"])
+                .find(|properties| properties["type"]["const"] == kind)
+                .unwrap();
+            let mut names = fields::<HealthCheck>(json!({ "type": kind }));
+            names.push("type".to_owned());
+            names.sort();
+            assert_eq!(keys(check), names, "{kind}");
+            let filled: HealthCheck = serde_json::from_value(sample).unwrap();
+            let filled = serde_json::to_value(filled).unwrap();
+            let timeout = &schema["$defs"]["healthCheckTimeout"]["default"];
+            assert_eq!(&filled["timeoutSeconds"], timeout);
+            if kind == "http" {
+                assert_eq!(filled["expectedStatus"], check["expectedStatus"]["default"]);
+            }
+        }
+        let restart = serde_json::to_value(AutoRestart::default()).unwrap();
+        for name in ["maxRetries", "delaySeconds"] {
+            assert_eq!(restart[name], of("autoRestart")[name]["default"], "{name}");
+        }
+        let build: Build = serde_json::from_value(json!({ "command": "x" })).unwrap();
+        assert_eq!(
+            build.timeout_seconds,
+            of("build")["timeoutSeconds"]["default"]
+        );
+    }
+
+    #[test]
+    fn readme_examples_can_be_read() {
+        let mut found = Vec::new();
+        for block in README.split("```json").skip(1) {
+            let block = block.split("```").next().unwrap().trim();
+            if block.starts_with('{') && block.contains("\"apps\"") {
+                let document = parse_document(Path::new("README.md"), block).unwrap();
+                for entry in document.apps {
+                    config(entry);
+                    found.push("apps");
+                }
+                continue;
+            }
+            // 項目だけの例は、アプリの設定に加えて読む。書き方を並べた例は、1行ずつ読む。
+            let whole = format!("{{{block}}}");
+            let parts = match serde_json::from_str::<Value>(&whole) {
+                Ok(value) if block.lines().count() > 2 => vec![value],
+                _ => block
+                    .lines()
+                    .filter_map(|line| serde_json::from_str(&format!("{{{line}}}")).ok())
+                    .collect(),
+            };
+            for part in parts {
+                for name in ["build", "healthCheck", "autoRestart", "openUrls"] {
+                    // 状態の出力の例は、同じ名前でも設定ではない。
+                    if part[name].is_null() || part[name].get("exhausted").is_some() {
+                        continue;
+                    }
+                    config(json!({ "id": "a", "workingDirectory": "C:\\", name: part[name] }));
+                    found.push(name);
+                }
+            }
+        }
+        found.sort_unstable();
+        assert_eq!(
+            found,
+            [
+                "apps",
+                "autoRestart",
+                "build",
+                "healthCheck",
+                "healthCheck",
+                "openUrls"
+            ]
+        );
+        let protocol = format!("\"protocol\":{},", crate::protocol::PROTOCOL_VERSION);
+        assert!(README.contains(&protocol), "pingの例のprotocolが古い");
+    }
+
     #[test]
     fn rejects_unsafe_and_duplicate_ids() {
         assert!(is_valid_id("my-app_1.0"));
@@ -484,7 +657,13 @@ mod tests {
         }
         let file = env::temp_dir().join(format!("java-manager-dup-{}.json", std::process::id()));
         fs::write(&file, r#"{"apps":[{"id":"app"},{"id":"APP"}]}"#).unwrap();
-        assert_eq!(find(&file, "app").unwrap_err().code, "config_invalid");
+        // どちらを指定しても、同じ理由を示す。
+        for id in ["app", "APP"] {
+            let error = find(&file, id).unwrap_err();
+            assert_eq!(error.code, "config_invalid", "{id}");
+            assert!(error.message.contains("app, APP"), "{}", error.message);
+        }
+        assert_eq!(find(&file, "App").unwrap_err().code, "app_not_found");
     }
 
     #[test]
