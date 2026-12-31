@@ -23,6 +23,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::{
@@ -89,6 +90,9 @@ pub struct AppStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     pub state: AppState,
+    /// 起動完了の確認結果。確かめ方の設定がないか、動いていなければ `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<Readiness>,
     pub pid: Option<u32>,
     pub started_at: Option<DateTime<Utc>>,
     pub exit_code: Option<u32>,
@@ -173,6 +177,8 @@ struct Inner {
     records: Records,
     /// `Record::Running` のものだけを持つ。
     handles: HashMap<String, Arc<ProcessHandle>>,
+    /// 起動完了を確かめるアプリの、最新の結果。
+    readiness: HashMap<String, watch::Receiver<Readiness>>,
     /// 実行中のJavaプロセスに付けた任意の名前。
     labels: ProcessLabels,
 }
@@ -191,6 +197,7 @@ impl Manager {
                 pid,
                 created,
                 log_run,
+                health_check,
                 ..
             } = record
             else {
@@ -201,7 +208,12 @@ impl Manager {
                 .filter(|process| process.created().ok() == Some(*created));
             match same {
                 Some(process) => {
-                    inner.handles.insert(id.clone(), Arc::new(process));
+                    let process = Arc::new(process);
+                    if let Some(check) = health_check {
+                        let receiver = readiness::watch(check.clone(), process.clone());
+                        inner.readiness.insert(id.clone(), receiver);
+                    }
+                    inner.handles.insert(id.clone(), process);
                 }
                 None => {
                     *record = Record::Exited {
@@ -228,6 +240,7 @@ impl Manager {
         let inner = self.refreshed();
         if let Some(record) = inner.records.get(id) {
             let mut status = self.describe(id, record);
+            status.readiness = inner.readiness_of(id);
             if let Some(pid) = status.pid {
                 status.display_name = inner.label_for(pid);
             }
@@ -434,6 +447,7 @@ impl Manager {
                 .iter()
                 .find(|process| Some(process.pid) == status.pid);
             if status.state == AppState::Running {
+                status.readiness = inner.readiness_of(&status.id);
                 if let Some(pid) = status.pid {
                     status.display_name = inner.label_for(pid);
                 }
@@ -756,15 +770,20 @@ impl Manager {
         drop(command);
         let process = Arc::new(ProcessHandle::new(child.id(), OwnedHandle::from(child)));
 
-        let name = config.name.unwrap_or_else(|| id.to_owned());
-        if let Err(e) = self.remember(
-            id,
-            name,
-            capture.run,
-            Some(working_directory),
-            git_info,
-            &process,
-        ) {
+        let remembered = process.created().and_then(|created| {
+            let record = Record::Running {
+                name: config.name.unwrap_or_else(|| id.to_owned()),
+                pid: process.pid,
+                created,
+                stop_requested: None,
+                log_run: Some(capture.run),
+                working_directory: Some(working_directory),
+                git: git_info,
+                health_check: config.health_check.clone(),
+            };
+            self.remember(id, record, config.health_check, &process)
+        });
+        if let Err(e) = remembered {
             // 記録できないと、常駐プロセスが入れ替わったときに管理を引き継げない。
             let _ = process.terminate_tree();
             return Err(failed(format!("状態を保存できません: {e}")));
@@ -790,21 +809,10 @@ impl Manager {
     fn remember(
         &self,
         id: &str,
-        name: String,
-        log_run: String,
-        working_directory: Option<String>,
-        git: Option<GitInfo>,
+        record: Record,
+        health_check: Option<HealthCheck>,
         process: &Arc<ProcessHandle>,
     ) -> io::Result<()> {
-        let record = Record::Running {
-            name,
-            pid: process.pid,
-            created: process.created()?,
-            stop_requested: None,
-            log_run: Some(log_run),
-            working_directory,
-            git,
-        };
         let mut inner = self.lock();
         let previous = inner.records.insert(id.to_owned(), record);
         if let Err(e) = state::save(&self.paths.state_file(), &inner.records) {
@@ -815,6 +823,10 @@ impl Manager {
             return Err(e);
         }
         inner.handles.insert(id.to_owned(), process.clone());
+        if let Some(check) = health_check {
+            let receiver = readiness::watch(check, process.clone());
+            inner.readiness.insert(id.to_owned(), receiver);
+        }
         Ok(())
     }
 
@@ -903,6 +915,8 @@ impl Manager {
             false
         });
         if inner.handles.len() != before {
+            let handles = &inner.handles;
+            inner.readiness.retain(|id, _| handles.contains_key(id));
             // 保存できなくても、動いている間の答えは正しい。
             let _ = state::save(&self.paths.state_file(), &inner.records);
         }
@@ -929,6 +943,7 @@ impl Manager {
             name: id.to_owned(),
             display_name: None,
             state: AppState::Stopped,
+            readiness: None,
             pid: None,
             started_at: None,
             exit_code: None,
@@ -1003,6 +1018,10 @@ impl Inner {
             .iter()
             .find(|(_, process)| process.pid == pid)
             .map(|(id, _)| id.clone())
+    }
+
+    fn readiness_of(&self, id: &str) -> Option<Readiness> {
+        self.readiness.get(id).map(|receiver| *receiver.borrow())
     }
 
     fn label_for(&self, pid: u32) -> Option<String> {
