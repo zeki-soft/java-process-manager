@@ -676,11 +676,9 @@ fn failed_build_keeps_the_app_stopped_and_explains_why() {
     sandbox.register(&[("app", &[]), ("other", &["late"])]);
     let build =
         |command: &str, timeout: u16| json!({ "command": command, "timeoutSeconds": timeout });
-    sandbox.configure(
-        "app",
-        "build",
-        build("echo 記号が足りません& exit /b 3", 60),
-    );
+    // `echo` の日本語は、Windowsの言語によっては「?」になる。
+    fs::write(sandbox.work().join("error.txt"), "記号が足りません").unwrap();
+    sandbox.configure("app", "build", build("type error.txt& exit /b 3", 60));
     let first = sandbox.json(&["start", "app"]);
 
     // アプリを止める前に、設定の誤りを見つける。
