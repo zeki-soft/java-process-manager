@@ -28,6 +28,9 @@ export function gitLabel(git: GitInfo): string {
   return `${git.repository} @ ${head}`;
 }
 
+/** ブラウザで開くURL。`/` で始まるパスか、このPCのURL。 */
+export type OpenUrl = { name?: string | null; url: string };
+
 export type AutoRestartStatus = {
   attempt: number;
   maxRetries: number;
@@ -70,6 +73,7 @@ export type AppOverview = {
   configError: string | null;
   /** ビルドしてから起動できるか。`configError` もあれば、jarがまだないことを示す。 */
   canBuild?: boolean;
+  openUrls?: OpenUrl[];
 };
 
 export type JavaProcess = {
@@ -156,6 +160,7 @@ export type AppSettings = {
   healthCheck?: HealthCheck | null;
   autoRestart?: AutoRestart | null;
   build?: Build | null;
+  openUrls?: OpenUrl[];
 };
 
 export type SettingsView = {
@@ -264,6 +269,8 @@ export const openLogFolder = (id: string, run: string | null) => invoke("open_lo
 export const saveLogText = (text: string) => invoke<boolean>("save_log_text", { text });
 /** MCPの設定に書く、`java-manager.exe` の場所。 */
 export const mcpServerPath = () => invoke<string>("mcp_server_path");
+/** 既定のブラウザで開く。このPCのURLだけを開ける。 */
+export const openUrl = (url: string) => invoke("open_url", { url });
 /** 起動時刻は、確認した相手と同じかの照合に使う。 */
 export const stopExternal = (pid: number, startedAt: string) =>
   invoke("stop_external", { pid, startedAt });

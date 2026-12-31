@@ -1,4 +1,4 @@
-use std::{fs, io, os::windows::ffi::OsStrExt, path::Path, ptr};
+use std::{fs, io};
 
 use java_manager_core::{
     logs::{self, Filter, FilteredPage, Found, Run, Stream},
@@ -6,9 +6,8 @@ use java_manager_core::{
 };
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
-use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
 
-use crate::CommandError;
+use crate::{CommandError, shell::open_folder};
 
 fn log_error(error: impl std::fmt::Display) -> CommandError {
     CommandError {
@@ -73,30 +72,6 @@ pub async fn open_log_folder(id: String, run: Option<String>) -> Result<(), Comm
     .await
     .map_err(log_error)?
     .map_err(log_error)
-}
-
-fn open_folder(folder: &Path) -> io::Result<()> {
-    let wide = |text: &std::ffi::OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
-    // `/` が混じると、エクスプローラーが別の場所を開くことがある。
-    let folder: std::path::PathBuf = folder.components().collect();
-    let (verb, folder) = (wide("explore".as_ref()), wide(folder.as_os_str()));
-    // SAFETY: 文字列はNUL終端で、呼び出し中有効。`explore` はフォルダだけを開く。
-    let result = unsafe {
-        ShellExecuteW(
-            ptr::null_mut(),
-            verb.as_ptr(),
-            folder.as_ptr(),
-            ptr::null(),
-            ptr::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    // 32以下は失敗を表す。
-    if result as usize > 32 {
-        Ok(())
-    } else {
-        Err(io::Error::other("ログのフォルダを開けませんでした"))
-    }
 }
 
 #[tauri::command]

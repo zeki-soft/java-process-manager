@@ -1190,6 +1190,55 @@ test("実行中のJavaに名前を付け、空にすると外す", async () => {
   expect(screen.getByText("idea64.exe")).toBeTruthy();
 });
 
+test("待ち受けポートと登録したURLを、行を選ばずにブラウザで開く", async () => {
+  const openUrls = [{ name: "Swagger UI", url: "/swagger-ui.html" }, { url: "https://localhost:8443/admin" }];
+  data.apps = [app("api", { ...running, ports: [5005, 8080, 8443], configuredPorts: [8080], openUrls }), app("admin", { openUrls })];
+  data.external = [{ ...idea, ports: [63342] }];
+  await open();
+  const opened = () => calls("open_url").map(([, args]) => (args as { url: string }).url);
+  const api = row("apiアプリ");
+  await click(button(api, "8080"));
+  await click(button(api, "8443"));
+  await click(button(api, "Swagger UI ↗"));
+  await click(button(api, "https://localhost:8443/admin ↗"));
+  await click(screen.getByRole("button", { name: "63342" }));
+  expect(opened()).toEqual([
+    "http://127.0.0.1:8080/", "https://localhost:8443/admin", "http://127.0.0.1:8080/swagger-ui.html",
+    "https://localhost:8443/admin", "http://127.0.0.1:63342/",
+  ]);
+  expect(api.className).not.toContain("selected");
+  // 止まっているアプリのURLは開けないので、出さない。
+  expect(within(row("adminアプリ")).queryByText(/Swagger UI/)).toBeNull();
+
+  handlers.open_url = () => { throw { code: "open_url", message: "既定のブラウザで開けませんでした" }; };
+  await click(button(api, "8080"));
+  expect(within(api).getByRole("alert").textContent).toBe("既定のブラウザで開けませんでした");
+  data = { ...data, apps: [app("api", { ...running, ports: [], openUrls })] };
+  await advance(2000);
+  expect(button(row("apiアプリ"), "Swagger UI ↗").disabled).toBe(true);
+  expect(button(row("apiアプリ"), "https://localhost:8443/admin ↗").disabled).toBe(false);
+});
+
+test("ブラウザで開くURLを設定する", async () => {
+  handlers.app_settings = () => ({
+    revision: "r1", config: { ...formData, openUrls: [{ url: "/old" }] }, protectedEnv: [], configError: null,
+  });
+  handlers.save_app_settings = () => ({ saved: true, warnings: [] });
+  await open();
+  await click(button(row("apiアプリ"), "設定"));
+  const dialog = screen.getByRole("dialog");
+  await click(within(dialog).getByText("ブラウザで開くURL（任意）"));
+  await click(button(dialog, "URLを追加"));
+  fireEvent.change(within(dialog).getByLabelText("URLの名前 2"), { target: { value: "Swagger UI" } });
+  fireEvent.change(within(dialog).getByLabelText("開くURL 2"), { target: { value: " /swagger-ui.html " } });
+  await click(button(dialog, "URLを追加"));
+  await click(button(dialog, "開くURL 1 を削除"));
+  await click(button(dialog, "保存"));
+  expect(calls("save_app_settings")[0][1]).toMatchObject({
+    draft: { config: { openUrls: [{ name: "Swagger UI", url: "/swagger-ui.html" }] } },
+  });
+});
+
 test("外部起動のJavaを読み取って登録し、伏せた値が残っていれば保存しない", async () => {
   const java = { ...idea, pid: 500, name: "java.exe", displayName: "受注API", command: "java.exe -jar api.jar" };
   data.external = [idea, java, { ...java, pid: 501, displayName: "読めない", command: null }];

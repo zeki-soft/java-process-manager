@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import {
   type BackendError, type Imported, type JavaProcess, gitLabel, importProcess, stopExternal, toBackendError,
 } from "./backend";
-import { formatPorts, formatTime, UNKNOWN } from "./format";
+import { formatTime, UNKNOWN } from "./format";
+import { PortLinks } from "./OpenLink";
 import { ProcessName } from "./ProcessName";
 import { isHighLoad, type LoadHistory, StartedCell, UsageCell } from "./usage";
 
@@ -123,7 +124,7 @@ export function ExternalTable({ processes, load, disabled, refresh, register }: 
                 high={isHighLoad(load, process)}
               />
               <td className="number mono cell-pid">{process.pid}</td>
-              <td className="number mono cell-ports">{formatPorts(process.ports)}</td>
+              <td className="number mono cell-ports"><PortLinks ports={process.ports} /></td>
               <StartedCell startedAt={process.startedAt} uptimeSeconds={process.uptimeSeconds} />
               <td className="actions">
                 <button

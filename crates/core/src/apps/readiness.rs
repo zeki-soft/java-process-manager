@@ -10,7 +10,7 @@ use tokio::{
     time::{Instant, sleep_until, timeout_at},
 };
 
-use crate::{java, process::ProcessHandle};
+use crate::{java, local_url::LocalUrl, process::ProcessHandle};
 
 const INTERVAL: Duration = Duration::from_secs(1);
 /// 1回の確認にかける時間の上限。
@@ -113,7 +113,7 @@ impl HealthCheck {
                 let Ok(target) = Target::parse(url) else {
                     return false;
                 };
-                listens(process, target.port).await
+                listens(process, target.0.port).await
                     && target
                         .status()
                         .await
@@ -168,60 +168,21 @@ async fn listens(process: &Arc<ProcessHandle>, port: u16) -> bool {
     matches!(result.await, Ok(Ok(true)))
 }
 
-/// 確認先のURLを分けたもの。
-#[derive(Debug, PartialEq, Eq)]
-struct Target<'a> {
-    authority: &'a str,
-    /// 順に接続を試すアドレス。
-    addresses: &'static [&'static str],
-    port: u16,
-    path: String,
-}
+/// 確認先のURL。
+#[derive(Debug)]
+struct Target<'a>(LocalUrl<'a>);
 
 impl<'a> Target<'a> {
     fn parse(url: &'a str) -> Result<Self, String> {
-        let error = || {
-            format!(
-                "healthCheck.urlは、http://で始まるこのPC（localhost、127.0.0.1、[::1]）のURLにしてください: {}",
-                url.escape_debug()
-            )
-        };
-        // 空白や改行を通すと、要求に余分な行を足せてしまう。
-        if !url.bytes().all(|byte| byte.is_ascii_graphic()) {
-            return Err(error());
-        }
-        let rest = url
-            .split_at_checked(7)
-            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("http://"))
-            .ok_or_else(error)?
-            .1;
-        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        let (authority, path) = rest.split_at(end);
-        let path = path.split('#').next().unwrap_or_default();
-        let (host, port) = match authority.rsplit_once(':') {
-            Some((host, port)) if !port.ends_with(']') => {
-                let digits = port.bytes().all(|byte| byte.is_ascii_digit());
-                let port = port.parse().ok().filter(|port| digits && *port != 0);
-                (host, port.ok_or_else(error)?)
-            }
-            _ => (authority, 80),
-        };
-        let addresses: &[&str] = match host.to_ascii_lowercase().as_str() {
-            "localhost" => &["127.0.0.1", "::1"],
-            "127.0.0.1" => &["127.0.0.1"],
-            "[::1]" => &["::1"],
-            _ => return Err(error()),
-        };
-        Ok(Self {
-            authority,
-            addresses,
-            port,
-            path: if path.starts_with('/') {
-                path.to_owned()
-            } else {
-                format!("/{path}")
-            },
-        })
+        LocalUrl::parse(url)
+            .filter(|target| !target.https)
+            .map(Self)
+            .ok_or_else(|| {
+                format!(
+                    "healthCheck.urlは、http://で始まるこのPC（localhost、127.0.0.1、[::1]）のURLにしてください: {}",
+                    url.escape_debug()
+                )
+            })
     }
 
     /// GETを送り、応答のステータスを返す。リダイレクトは追わない。
@@ -229,7 +190,7 @@ impl<'a> Target<'a> {
         let mut stream = self.connect().await?;
         let request = format!(
             "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: java-manager\r\nAccept: */*\r\nConnection: close\r\n\r\n",
-            self.path, self.authority
+            self.0.path, self.0.authority
         );
         stream.write_all(request.as_bytes()).await?;
         let mut reply = Vec::new();
@@ -243,8 +204,8 @@ impl<'a> Target<'a> {
 
     async fn connect(&self) -> io::Result<TcpStream> {
         let mut result = Err(io::ErrorKind::AddrNotAvailable.into());
-        for address in self.addresses {
-            result = TcpStream::connect((*address, self.port)).await;
+        for address in self.0.addresses {
+            result = TcpStream::connect((*address, self.0.port)).await;
             if result.is_ok() {
                 break;
             }
@@ -350,7 +311,7 @@ mod tests {
     fn accepts_only_plain_http_on_this_computer() {
         let parts = |url| {
             let target = Target::parse(url).unwrap();
-            (target.addresses, target.port, target.path)
+            (target.0.addresses, target.0.port, target.0.path)
         };
         let path = |text: &str| text.to_owned();
         assert_eq!(

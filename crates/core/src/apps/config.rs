@@ -10,7 +10,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{AppError, build::Build, readiness::HealthCheck, restart::AutoRestart, secret};
+use super::{
+    AppError, build::Build, links::Link, readiness::HealthCheck, restart::AutoRestart, secret,
+};
 use crate::{git::GitConfig, paths::HOME_ENV, pipe::PIPE_ENV};
 
 const MAX_GROUP_CHARS: usize = 40;
@@ -52,6 +54,9 @@ pub struct AppConfig {
     /// 頼まれたときに、起動の前に行うビルド。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<Build>,
+    /// 管理画面からブラウザで開くURL。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_urls: Vec<Link>,
 }
 
 impl AppConfig {
@@ -128,6 +133,9 @@ impl AppConfig {
         }
         if let Some(build) = &self.build {
             build.validate().map_err(invalid)?;
+        }
+        for link in &self.open_urls {
+            link.validate().map_err(invalid)?;
         }
         let directory = &self.working_directory;
         if !directory.is_absolute() || !directory.is_dir() {
@@ -219,6 +227,7 @@ pub struct Summary {
     pub error: Option<String>,
     /// ビルドしてから起動できるか。jarがまだないだけなら、`error` があっても `true`。
     pub can_build: bool,
+    pub open_urls: Vec<Link>,
 }
 
 /// すべての登録を、書かれた順に返す。2つ目は、どのアプリのものか分からない誤り。
@@ -237,12 +246,12 @@ pub fn summaries(file: &Path) -> Result<(Vec<Summary>, Option<String>), AppError
         }
         let text = |key: &str| entry[key].as_str().map(str::to_owned);
         let parsed = lookup(file, &entries, id);
-        let (ports, git, error, can_build) = match parsed {
+        let (ports, git, error, can_build, open_urls) = match parsed {
             Ok(config) => {
                 let error = config.prepare_command(false).err().map(|e| e.message);
                 let can_build = config.build.is_some()
                     && (error.is_none() || config.prepare_command(true).is_ok());
-                (config.ports, config.git, error, can_build)
+                (config.ports, config.git, error, can_build, config.open_urls)
             }
             Err(e) => {
                 let ports = entry["ports"]
@@ -255,7 +264,7 @@ pub fn summaries(file: &Path) -> Result<(Vec<Summary>, Option<String>), AppError
                     })
                     .unwrap_or_default();
                 let git = serde_json::from_value::<GitConfig>(entry["git"].clone()).ok();
-                (ports, git, Some(e.message), false)
+                (ports, git, Some(e.message), false, Vec::new())
             }
         };
         result.push(Summary {
@@ -266,6 +275,7 @@ pub fn summaries(file: &Path) -> Result<(Vec<Summary>, Option<String>), AppError
             git,
             error,
             can_build,
+            open_urls,
             id: id.to_owned(),
         });
     }
