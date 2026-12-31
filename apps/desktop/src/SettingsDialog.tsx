@@ -3,6 +3,7 @@ import {
   type AppOverview, type AppSettings, type BackendError, type GitConfig, type GitInfo, type SettingsPath, type SettingsView,
   appSettings, deleteAppSettings, gitLabel, inspectGit, pickAppPath, saveAppSettings, toBackendError,
 } from "./backend";
+import { type HealthForm, toHealthCheck, toHealthForm } from "./healthCheck";
 
 type EnvRow = { key: number; name: string; value: string; protected: boolean; originalName?: string };
 
@@ -18,6 +19,7 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
   const [mode, setMode] = useState<"jar" | "class">("jar");
   const [ports, setPorts] = useState("");
   const [env, setEnv] = useState<EnvRow[]>([]);
+  const [health, setHealth] = useState<HealthForm>(() => toHealthForm(null));
   const [git, setGit] = useState<GitConfig>({ repository: null, worktreePath: null, branch: null });
   const [worktrees, setWorktrees] = useState<GitInfo[]>([]);
   const [gitNotice, setGitNotice] = useState<string | null>(null);
@@ -36,6 +38,7 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
       setForm(data);
       setPorts(data?.ports?.join(", ") ?? "");
       setMode(data?.mainClass ? "class" : "jar");
+      setHealth(toHealthForm(data?.healthCheck));
       setGit({
         repository: data?.git?.repository ?? null,
         worktreePath: data?.git?.worktreePath ?? null,
@@ -133,6 +136,10 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
     }
   };
 
+  const changeHealth = (fields: Partial<HealthForm>) => {
+    touch();
+    setHealth((current) => ({ ...current, ...fields }));
+  };
   const updateEnv = (key: number, fields: Partial<EnvRow>) => {
     touch();
     setEnv((all) => all.map((row) => row.key === key ? { ...row, ...fields } : row));
@@ -150,6 +157,13 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
     }
     if (names.includes("") || new Set(names).size !== names.length) {
       setError({ code: "config_invalid", message: "環境変数名の空欄または重複があります。" });
+      return;
+    }
+    let healthCheck: AppSettings["healthCheck"];
+    try {
+      healthCheck = toHealthCheck(health);
+    } catch (error) {
+      setError({ code: "config_invalid", message: toBackendError(error).message });
       return;
     }
     setBusy(true);
@@ -172,6 +186,7 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
           classpath: mode === "class" ? form.classpath : [],
           ports: portNumbers,
           git: hasGit ? trimmedGit : null,
+          healthCheck,
           env: Object.fromEntries(env.filter((row) => !row.protected).map((row) => [row.name, row.value])),
         },
         protectedEnv: Object.fromEntries(env.filter((row) => row.protected).map((row) => [
@@ -284,6 +299,33 @@ export function SettingsDialog({ app, onClose, onSaved }: { app: AppOverview | n
                   onChange={(worktreePath) => { touch(); setGit((current) => ({ ...current, worktreePath })); }}
                   browse={() => void choose("worktreePath")}
                 />
+              </div>
+            </details>
+            <details>
+              <summary>起動完了の確認（任意）</summary>
+              <div className="settings-fields">
+                <label>確認方法<select value={health.type} onChange={(e) => changeHealth({ type: e.target.value as HealthForm["type"] })}>
+                  <option value="none">確認しない</option>
+                  <option value="http">HTTPの応答</option>
+                  <option value="tcp">TCPポートの待ち受け</option>
+                </select></label>
+                {health.type === "http" && (
+                  <label>確認するURL<input value={health.url} placeholder="http://127.0.0.1:8080/actuator/health"
+                    onChange={(e) => changeHealth({ url: e.target.value })} /></label>
+                )}
+                {health.type !== "none" && (
+                  <div className="settings-grid">
+                    {health.type === "http" ? (
+                      <label>期待するステータス<input inputMode="numeric" value={health.status}
+                        onChange={(e) => changeHealth({ status: e.target.value })} /></label>
+                    ) : (
+                      <label>確認するTCPポート<input inputMode="numeric" value={health.port} placeholder="8080"
+                        onChange={(e) => changeHealth({ port: e.target.value })} /></label>
+                    )}
+                    <label>待つ時間の上限（秒）<input inputMode="numeric" value={health.timeout}
+                      onChange={(e) => changeHealth({ timeout: e.target.value })} /></label>
+                  </div>
+                )}
               </div>
             </details>
             <details>

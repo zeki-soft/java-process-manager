@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Local, Utc};
 use java_manager_core::{
-    apps::{AppState, AppStatus, Overview, StopReason},
+    apps::{AppState, AppStatus, Overview, Readiness, StopReason},
     java::{JavaProcess, ProcessList},
     logs::LogTail,
 };
@@ -128,7 +128,13 @@ fn table(processes: &[JavaProcess]) -> String {
 pub fn status(status: &AppStatus) -> String {
     let state = match status.state {
         AppState::Running => format!(
-            "実行中（PID {}、起動 {}）",
+            "{}PID {}、起動 {}）",
+            match status.readiness {
+                None => "実行中（",
+                Some(Readiness::Starting) => "起動中（準備待ち、",
+                Some(Readiness::Ready) => "稼働中（",
+                Some(Readiness::TimedOut) => "準備未確認（時間切れ、",
+            },
             status.pid.unwrap_or_default(),
             time(status.started_at)
         ),

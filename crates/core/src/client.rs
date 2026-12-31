@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     apps::{
-        AppStatus, Overview, ProcessNameResult, StoppedProcess,
+        AppState, AppStatus, Overview, ProcessNameResult, Readiness, StopReason, StoppedProcess,
         settings::{DeleteResult, SaveResult, SaveSettings, SettingsView},
     },
     git::GitInspection,
@@ -28,6 +28,9 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// 停止の待ち時間に、同じアプリの先の操作が終わるのを待つ分を加えたもの。
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
+const READINESS_INTERVAL: Duration = Duration::from_millis(300);
+/// 準備ができる前に終了したときに示す、出力の行数。
+const FAILURE_LINES: u16 = 20;
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -46,6 +49,9 @@ pub enum ClientError {
     ProtocolMismatch,
     #[error("{message}")]
     Daemon { code: String, message: String },
+    /// 起動はできたが、準備ができたことを確認できなかった。
+    #[error("{message}")]
+    NotReady { code: &'static str, message: String },
     #[error("常駐プロセスの応答を解釈できません: {0}")]
     InvalidResponse(#[from] serde_json::Error),
     #[error("常駐プロセスの実行ファイルが見つかりません: {}", .0.display())]
@@ -65,6 +71,7 @@ impl ClientError {
             Self::Timeout => "timeout",
             Self::ProtocolMismatch => "protocol_mismatch",
             Self::Daemon { code, .. } => code,
+            Self::NotReady { code, .. } => code,
             Self::InvalidResponse(_) => "invalid_response",
             Self::DaemonNotFound(_) => "daemon_not_found",
             Self::StartFailed(_) => "start_failed",
@@ -135,6 +142,86 @@ impl Client {
 
     pub async fn status(&self, id: &str) -> Result<AppStatus, ClientError> {
         self.request(Method::Status { id: id.to_owned() }).await
+    }
+
+    /// `start` や `restart` で起動したアプリの準備ができるまで待つ。
+    ///
+    /// 常駐プロセスを待たせず、状態を読み直す。待っている間も、ほかの操作を受け付けられる。
+    /// 起動完了の確かめ方が設定されていなければ、すぐに返す。
+    pub async fn wait_until_ready(&self, started: AppStatus) -> Result<AppStatus, ClientError> {
+        let pid = started.pid;
+        let mut status = started;
+        if status.readiness.is_none()
+            && (status.state == AppState::Running || !self.has_health_check(&status.id).await)
+        {
+            return Ok(status);
+        }
+        loop {
+            if status.state != AppState::Running || status.pid != pid {
+                return Err(self.exited_before_ready(&status).await);
+            }
+            match status.readiness {
+                Some(Readiness::Starting) => {}
+                Some(Readiness::TimedOut) => {
+                    return Err(ClientError::NotReady {
+                        code: "ready_timeout",
+                        message: format!(
+                            "アプリ「{}」（PID {}）の準備が時間内に完了しませんでした。アプリは動いています。`java-manager status {}` と `java-manager logs {}` で確認できます",
+                            status.id,
+                            pid.unwrap_or_default(),
+                            status.id,
+                            status.id
+                        ),
+                    });
+                }
+                Some(Readiness::Ready) | None => return Ok(status),
+            }
+            sleep(READINESS_INTERVAL).await;
+            status = self.status(&status.id).await?;
+        }
+    }
+
+    async fn has_health_check(&self, id: &str) -> bool {
+        self.app_settings(Some(id.to_owned()))
+            .await
+            .ok()
+            .and_then(|view| view.config)
+            .is_some_and(|config| config.health_check.is_some())
+    }
+
+    async fn exited_before_ready(&self, status: &AppStatus) -> ClientError {
+        let stopped = matches!(
+            status.stop_reason,
+            Some(StopReason::Requested | StopReason::Forced)
+        );
+        let reason = if status.state == AppState::Running {
+            "準備を待つ間に起動し直されました".to_owned()
+        } else if stopped {
+            "準備が完了する前に停止されました".to_owned()
+        } else {
+            match status.exit_code {
+                Some(code) => format!(
+                    "準備が完了する前に終了しました（終了コード {}）",
+                    code.cast_signed()
+                ),
+                None => "準備が完了する前に終了しました".to_owned(),
+            }
+        };
+        let mut message = format!("アプリ「{}」は、{reason}", status.id);
+        if status.state != AppState::Running
+            && !stopped
+            && let Ok(logs) = self.logs(&status.id, FAILURE_LINES).await
+        {
+            for (name, stream) in [("stderr", logs.stderr), ("stdout", logs.stdout)] {
+                if !stream.lines.is_empty() {
+                    message.push_str(&format!("\n--- {name}\n{}", stream.lines.join("\n")));
+                }
+            }
+        }
+        ClientError::NotReady {
+            code: "app_start_failed",
+            message,
+        }
     }
 
     pub async fn inspect_git(&self, path: String) -> Result<GitInspection, ClientError> {

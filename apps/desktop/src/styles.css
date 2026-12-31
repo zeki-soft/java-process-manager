@@ -610,12 +610,22 @@ pre {
 }
 
 .state.running::before,
+.state.ready::before,
 .state.connected::before {
   background: var(--ok);
 }
 
-.state.busy::before {
+.state.busy::before,
+.state.starting::before {
   background: var(--busy);
+}
+
+.state.timedOut {
+  color: var(--warning-text);
+}
+
+.state.timedOut::before {
+  background: var(--warning-text);
 }
 
 .state.failed,

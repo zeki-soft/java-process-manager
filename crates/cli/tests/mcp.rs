@@ -17,6 +17,10 @@ public class McpApp {
         System.err.println("mcp-stderr-hello");
         System.out.flush();
         System.err.flush();
+        if (args.length > 0) {
+            Thread.sleep(3000);
+            new java.net.ServerSocket(Integer.parseInt(args[0]));
+        }
         Thread.sleep(120_000);
     }
 }
@@ -326,6 +330,45 @@ fn mcp_end_to_end_lifecycle_matches_cli_and_enforces_stop_confirmation() {
     );
     assert_eq!(unknown["error"]["code"], -32602);
 
+    mcp.close();
+}
+
+#[test]
+fn mcp_waits_until_ready_only_when_asked() {
+    let sandbox = Sandbox::new("ready");
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .unwrap()
+        .port();
+    let file = sandbox.home.join("apps.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    config["apps"][0]["args"] = json!([port.to_string()]);
+    config["apps"][0]["healthCheck"] = json!({ "type": "tcp", "port": port });
+    config["apps"][1]["healthCheck"] = json!({ "type": "tcp", "port": port, "timeoutSeconds": 1 });
+    fs::write(&file, config.to_string()).unwrap();
+
+    let mut mcp = sandbox.spawn_mcp(&[], None);
+    let started = mcp.call_tool(1, "start_java_application", json!({ "appId": "app" }));
+    assert_eq!(
+        started["structuredContent"]["data"]["readiness"],
+        "starting"
+    );
+    let restarted = mcp.call_tool(
+        2,
+        "restart_java_application",
+        json!({ "appId": "app", "waitUntilReady": true }),
+    );
+    assert_eq!(restarted["structuredContent"]["data"]["readiness"], "ready");
+    let failed = mcp.call_tool(
+        3,
+        "start_java_application",
+        json!({ "appId": "other", "waitUntilReady": true }),
+    );
+    assert_eq!(failed["isError"], true);
+    assert_eq!(
+        failed["structuredContent"]["error"]["code"],
+        "ready_timeout"
+    );
     mcp.close();
 }
 

@@ -1,5 +1,6 @@
 import { type MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from "react";
 import { type AppOverview, type LogPage, type LogStream, logPage, logRuns, toBackendError } from "./backend";
+import { appState } from "./format";
 import { LogConsole, LogSearchBar, useLogSearch } from "./LogView";
 
 type Props = {
@@ -11,12 +12,6 @@ type Props = {
   onResize: (height: number) => void;
   onClose: () => void;
 };
-
-const STATE_DOT = {
-  running: "実行中",
-  stopped: "停止",
-  failed: "異常終了",
-} as const;
 
 export function LogPreviewPane({
   apps,
@@ -126,7 +121,7 @@ export function LogPreviewPane({
             >
               {apps.map((item) => (
                 <option key={item.id} value={item.id}>
-                  {item.displayName ?? item.name} ({STATE_DOT[item.state]})
+                  {item.displayName ?? item.name} ({appState(item).label})
                 </option>
               ))}
             </select>

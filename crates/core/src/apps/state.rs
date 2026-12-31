@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, fs, io, path::Path};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::StopReason;
+use super::{HealthCheck, StopReason};
 use crate::git::GitInfo;
 
 pub type Records = BTreeMap<String, Record>;
@@ -27,6 +27,9 @@ pub enum Record {
         working_directory: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         git: Option<GitInfo>,
+        /// 起動したときの設定。常駐プロセスが入れ替わったら、これで確認し直す。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        health_check: Option<HealthCheck>,
     },
     #[serde(rename_all = "camelCase")]
     Exited {
@@ -90,6 +93,10 @@ mod tests {
             log_run: None,
             working_directory: Some(r"C:\work\app".to_owned()),
             git: None,
+            health_check: Some(HealthCheck::Tcp {
+                port: 8080,
+                timeout_seconds: 60,
+            }),
         };
         let records = Records::from([("app".to_owned(), record)]);
         save(&file, &records).unwrap();

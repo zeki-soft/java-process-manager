@@ -48,6 +48,17 @@ public class App {
             }
             return;
         }
+        if (mode.equals("web")) {
+            var address = new java.net.InetSocketAddress("127.0.0.1", Integer.parseInt(args[1]));
+            var server = com.sun.net.httpserver.HttpServer.create(address, 0);
+            server.createContext("/health", exchange -> {
+                exchange.sendResponseHeaders(Files.exists(dir.resolve("healthy.txt")) ? 200 : 503, -1);
+                exchange.close();
+            });
+            server.start();
+            Thread.sleep(120_000);
+            return;
+        }
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try {
                 if (mode.equals("stubborn")) Thread.sleep(60_000);
@@ -130,6 +141,28 @@ impl Sandbox {
         .unwrap();
     }
 
+    /// 登録済みのアプリに、起動完了の確かめ方を加える。
+    fn set_health_check(&self, id: &str, check: Value) {
+        let file = self.home.join("apps.json");
+        let mut document: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let apps = document["apps"].as_array_mut().unwrap();
+        let app = apps.iter_mut().find(|app| app["id"] == id).unwrap();
+        app["healthCheck"] = check;
+        fs::write(file, document.to_string()).unwrap();
+    }
+
+    fn set_healthy(&self) {
+        fs::write(self.work().join("healthy.txt"), []).unwrap();
+    }
+
+    fn wait_readiness(&self, id: &str, expected: &str) -> Value {
+        wait_until(|| {
+            let status = self.json(&["status", id]);
+            assert_eq!(status["state"], "running", "{status}");
+            (status["readiness"] == expected).then_some(status)
+        })
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_java-manager"));
         command
@@ -195,6 +228,20 @@ fn jdk() -> PathBuf {
         .into()
 }
 
+/// 今は使われていないポート。
+fn free_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+fn http_check(port: u16, timeout: u16) -> Value {
+    json!({
+        "type": "http",
+        "url": format!("http://127.0.0.1:{port}/health"),
+        "timeoutSeconds": timeout
+    })
+}
+
 fn is_running(pid: u64) -> bool {
     let output = Command::new("tasklist")
         .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
@@ -237,6 +284,131 @@ fn starts_reports_and_stops_gracefully() {
     assert_eq!(hook.unwrap(), "ran", "終了処理が動くこと");
 
     assert_eq!(sandbox.json(&["stop", "app"])["state"], "stopped");
+}
+
+#[test]
+fn readiness_follows_health_check_and_survives_daemon_replacement() {
+    let sandbox = Sandbox::new("readiness");
+    let port = free_port();
+    sandbox.register(&[("app", &["web", &port.to_string()]), ("other", &[])]);
+    sandbox.set_health_check("app", http_check(port, 60));
+    let stopped = sandbox.json(&["status", "app"]);
+    assert_eq!(stopped.get("readiness"), None, "{stopped}");
+
+    let started = sandbox.json(&["start", "app"]);
+    assert_eq!(started["state"], "running");
+    assert_eq!(started["readiness"], "starting");
+    // 設定のないアプリの出力は変わらない。
+    let other = sandbox.json(&["start", "other"]);
+    assert_eq!(other.get("readiness"), None, "{other}");
+
+    // 準備ができる前に常駐プロセスが入れ替わり、設定が消えても、確認を引き継ぐ。
+    sandbox.json(&["daemon", "stop"]);
+    sandbox.register(&[("app", &["web", &port.to_string()]), ("other", &[])]);
+    assert_eq!(sandbox.json(&["status", "app"])["readiness"], "starting");
+    sandbox.set_healthy();
+    let ready = sandbox.wait_readiness("app", "ready");
+    assert_eq!(ready["pid"], started["pid"]);
+    let overview = overview(&sandbox);
+    assert_eq!(overview["apps"][0]["readiness"], "ready");
+    assert_eq!(overview["apps"][1].get("readiness"), None);
+
+    // 一度準備ができたら、確認しない。
+    fs::remove_file(sandbox.work().join("healthy.txt")).unwrap();
+    thread::sleep(Duration::from_millis(2500));
+    assert_eq!(sandbox.json(&["status", "app"])["readiness"], "ready");
+
+    let stopped = sandbox.json(&["stop", "app", "--force"]);
+    assert_eq!(stopped.get("readiness"), None, "{stopped}");
+}
+
+#[test]
+fn readiness_times_out_without_stopping_the_app() {
+    let sandbox = Sandbox::new("readiness-timeout");
+    let port = free_port();
+    // 別のプロセス（このテスト）が待ち受けるポートでは、準備完了にしない。
+    let foreign = TcpListener::bind("127.0.0.1:0").unwrap();
+    sandbox.register(&[("app", &["web", &port.to_string()]), ("other", &[])]);
+    sandbox.set_health_check("app", http_check(port, 1));
+    sandbox.set_health_check(
+        "other",
+        json!({ "type": "tcp", "port": foreign.local_addr().unwrap().port(), "timeoutSeconds": 1 }),
+    );
+    sandbox.json(&["start", "app"]);
+    sandbox.json(&["start", "other"]);
+    let timed_out = sandbox.wait_readiness("app", "timedOut");
+    sandbox.wait_readiness("other", "timedOut");
+    sandbox.set_healthy();
+    assert_eq!(
+        sandbox.wait_readiness("app", "ready")["pid"],
+        timed_out["pid"]
+    );
+    assert_eq!(sandbox.json(&["status", "other"])["readiness"], "timedOut");
+
+    sandbox.set_health_check(
+        "app",
+        json!({ "type": "http", "url": "https://localhost/" }),
+    );
+    let message = sandbox.error(&["restart", "app"], "config_invalid");
+    assert!(message.contains("healthCheck.url"), "{message}");
+    assert_eq!(sandbox.json(&["status", "app"])["state"], "running");
+}
+
+#[test]
+fn wait_returns_when_ready_or_explains_the_timeout() {
+    let sandbox = Sandbox::new("wait");
+    let port = free_port().to_string();
+    sandbox.register(&[("app", &["web", &port]), ("other", &[])]);
+    sandbox.set_health_check("app", http_check(port.parse().unwrap(), 3));
+    let message = sandbox.error(&["start", "app", "--wait"], "ready_timeout");
+    assert!(message.contains("動いています"), "{message}");
+    let status = sandbox.json(&["status", "app"]);
+    assert_eq!(status["state"], "running");
+    assert_eq!(status["readiness"], "timedOut");
+
+    sandbox.set_healthy();
+    let ready = sandbox.json(&["restart", "app", "--wait"]);
+    assert_eq!(ready["readiness"], "ready");
+    assert_ne!(ready["pid"], status["pid"]);
+
+    // 確かめ方の設定がなければ、これまでの起動と同じ。
+    let other = sandbox.json(&["start", "other", "--wait"]);
+    assert_eq!(other["state"], "running");
+    assert_eq!(other.get("readiness"), None);
+}
+
+#[test]
+fn wait_fails_as_soon_as_the_app_exits() {
+    let sandbox = Sandbox::new("wait-exit");
+    let check = json!({ "type": "tcp", "port": free_port() });
+    sandbox.register(&[("app", &["late"]), ("other", &["quick"])]);
+    sandbox.set_health_check("app", check.clone());
+    sandbox.set_health_check("other", check.clone());
+    let message = sandbox.error(&["start", "app", "--wait"], "app_start_failed");
+    assert!(message.contains("終了コード 7"), "{message}");
+    // 見守りの2秒の間に正常終了しても、準備ができたことにはしない。
+    let message = sandbox.error(&["start", "other", "--wait"], "app_start_failed");
+    assert!(message.contains("done"), "出力を示すこと: {message}");
+
+    // 待っている間も、ほかの操作を受け付ける。
+    sandbox.register(&[("app", &[])]);
+    sandbox.set_health_check("app", check);
+    let waiting = sandbox
+        .command(&["start", "app", "--wait", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    sandbox.wait_ready();
+    let started = Instant::now();
+    assert_eq!(sandbox.json(&["stop", "app"])["stopReason"], "requested");
+    let output = waiting.wait_with_output().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["error"]["code"], "app_start_failed");
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(message.contains("停止されました"), "{message}");
 }
 
 #[test]

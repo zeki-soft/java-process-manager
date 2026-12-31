@@ -173,6 +173,72 @@ test("稼働中の登録を削除しても停止は要求しない", async () =>
   expect(button(row("apiアプリ"), "再起動").disabled).toBe(true);
 });
 
+test("起動完了の確認結果を、実行中のアプリの状態に示す", async () => {
+  data = { ...data, apps: [
+    app("web", { ...running, readiness: "starting" }),
+    app("slow", { ...running, readiness: "timedOut" }),
+    app("plain", running),
+  ] };
+  await open();
+  expect(within(row("webアプリ")).getByText("起動中")).toBeTruthy();
+  expect(within(row("webアプリ")).getByText("準備待ち")).toBeTruthy();
+  expect(button(row("webアプリ"), "停止").disabled).toBe(false);
+  expect(within(row("slowアプリ")).getByText("準備未確認")).toBeTruthy();
+  expect(within(row("slowアプリ")).getByText("時間切れ")).toBeTruthy();
+  expect(within(row("plainアプリ")).getByText("実行中")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "実行中 3" })).toBeTruthy();
+
+  data = { ...data, apps: [app("web", { ...running, readiness: "ready" })] };
+  await advance(2000);
+  expect(within(row("webアプリ")).getByText("稼働中")).toBeTruthy();
+});
+
+test("起動完了の確認方法を設定し、誤りがあれば保存しない", async () => {
+  handlers.app_settings = () => ({ revision: "known", config: formData, protectedEnv: [], configError: null });
+  handlers.save_app_settings = () => ({ saved: true, warnings: [] });
+  const saved = () => (calls("save_app_settings").at(-1)?.[1] as { draft: { config: AppSettings } }).draft.config.healthCheck;
+  const edit = async () => {
+    await click(button(row("apiアプリ"), "設定"));
+    const dialog = screen.getByRole("dialog", { name: "apiアプリの設定" });
+    const set = (label: string, value: string) =>
+      fireEvent.change(within(dialog).getByLabelText(label), { target: { value } });
+    return { dialog, set };
+  };
+  await open();
+  let { dialog, set } = await edit();
+  await click(button(dialog, "保存"));
+  expect(saved()).toBeNull();
+
+  ({ dialog, set } = await edit());
+  set("確認方法", "http");
+  set("確認するURL", " http://127.0.0.1:8080/actuator/health ");
+  set("期待するステータス", "204");
+  await click(button(dialog, "保存"));
+  expect(saved()).toEqual({
+    type: "http", url: "http://127.0.0.1:8080/actuator/health", expectedStatus: 204, timeoutSeconds: 60,
+  });
+
+  handlers.app_settings = () => ({
+    revision: "known", config: { ...formData, healthCheck: { type: "tcp", port: 8080, timeoutSeconds: 90 } },
+    protectedEnv: [], configError: null,
+  });
+  ({ dialog, set } = await edit());
+  expect(within(dialog).getByLabelText<HTMLInputElement>("待つ時間の上限（秒）").value).toBe("90");
+  for (const port of ["", "0", "65536", "80a"]) {
+    set("確認するTCPポート", port);
+    await click(button(dialog, "保存"));
+    expect(within(dialog).getByRole("alert").textContent).toContain("確認するTCPポート");
+  }
+  set("確認するTCPポート", "8081");
+  set("待つ時間の上限（秒）", "601");
+  await click(button(dialog, "保存"));
+  expect(within(dialog).getByRole("alert").textContent).toContain("1〜600");
+  expect(calls("save_app_settings")).toHaveLength(2);
+  set("待つ時間の上限（秒）", "30");
+  await click(button(dialog, "保存"));
+  expect(saved()).toEqual({ type: "tcp", port: 8081, timeoutSeconds: 30 });
+});
+
 test("状態で絞り込む", async () => {
   await open();
   await click(screen.getByRole("button", { name: "異常終了 1" }));

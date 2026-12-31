@@ -34,6 +34,8 @@ export type AppOverview = {
   displayName?: string | null;
   registered?: boolean;
   state: "running" | "stopped" | "failed";
+  /** 起動完了の確認結果。確認方法の設定がないか、動いていなければない。 */
+  readiness?: "starting" | "ready" | "timedOut";
   pid: number | null;
   startedAt: string | null;
   exitCode: number | null;
@@ -82,6 +84,10 @@ export type UpdateCheckResult =
   | { status: "upToDate"; currentVersion: string }
   | { status: "unconfigured"; currentVersion: string; reason: string };
 
+export type HealthCheck =
+  | { type: "http"; url: string; expectedStatus: number; timeoutSeconds: number }
+  | { type: "tcp"; port: number; timeoutSeconds: number };
+
 export type AppSettings = {
   id: string;
   name: string | null;
@@ -96,6 +102,7 @@ export type AppSettings = {
   logRetentionDays: number | null;
   ports?: number[];
   git?: GitConfig | null;
+  healthCheck?: HealthCheck | null;
 };
 
 export type SettingsView = {
