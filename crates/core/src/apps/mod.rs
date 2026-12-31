@@ -3,6 +3,7 @@
 mod build;
 mod config;
 mod labels;
+mod links;
 mod output;
 mod readiness;
 mod restart;
@@ -12,6 +13,7 @@ mod state;
 
 pub(crate) use build::MAX_TIMEOUT as MAX_BUILD_TIMEOUT;
 pub use config::is_valid_id;
+pub use links::Link;
 pub use readiness::{HealthCheck, Readiness};
 pub use restart::{AutoRestart, AutoRestartStatus};
 
@@ -194,6 +196,9 @@ pub struct AppOverview {
     /// ビルドしてから起動できるか。`config_error` もあれば、jarがまだないことを示す。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_build: bool,
+    /// 管理画面からブラウザで開くURL。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_urls: Vec<Link>,
 }
 
 /// アプリの管理。常駐プロセスに1つだけ置く。
@@ -809,6 +814,7 @@ impl Manager {
                 registered,
                 group: None,
                 can_build: false,
+                open_urls: Vec::new(),
             }
         };
         let mut apps: Vec<AppOverview> = summaries
@@ -825,6 +831,7 @@ impl Manager {
                 AppOverview {
                     group: summary.group,
                     can_build: summary.can_build,
+                    open_urls: summary.open_urls,
                     ..entry(
                         status,
                         summary.working_directory,

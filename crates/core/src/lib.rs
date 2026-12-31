@@ -7,6 +7,7 @@ pub mod git;
 pub mod java;
 pub mod jdk;
 pub mod launch;
+pub mod local_url;
 pub mod logs;
 pub mod paths;
 pub mod pipe;

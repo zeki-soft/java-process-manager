@@ -100,6 +100,24 @@
             }
           }
         },
+        "openUrls": {
+          "type": "array",
+          "description": "管理画面からブラウザで開くURL。",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url"],
+            "properties": {
+              "name": { "type": ["string", "null"], "minLength": 1, "maxLength": 40, "pattern": "\\S" },
+              "url": {
+                "type": "string",
+                "maxLength": 2000,
+                "pattern": "^([Hh][Tt][Tt][Pp][Ss]?://([Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?([/?#][!#-;=?-\\[\\]_a-z~]*)?|/[!#-;=?-\\[\\]_a-z~]*)$",
+                "description": "/で始まるパスか、このPCのURL。パスは、アプリが待ち受け中のポートに続けます。"
+              }
+            }
+          }
+        },
         "autoRestart": {
           "type": ["object", "null"],
           "additionalProperties": false,

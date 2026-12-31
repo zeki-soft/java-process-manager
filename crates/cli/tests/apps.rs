@@ -638,6 +638,18 @@ fn builds_only_when_asked_and_replaces_the_running_jar() {
     assert_eq!(listed["apps"][0]["canBuild"], true);
     assert!(listed["apps"][0]["configError"].is_string());
     assert_eq!(listed["apps"][1].get("canBuild"), None);
+    assert_eq!(listed["apps"][1].get("openUrls"), None);
+    let urls = json!([{ "name": "API", "url": "/docs" }, { "url": "https://localhost/" }]);
+    sandbox.configure("other", "openUrls", urls.clone());
+    assert_eq!(overview(&sandbox)["apps"][1]["openUrls"], urls);
+    sandbox.configure(
+        "other",
+        "openUrls",
+        json!([{ "url": "http://example.com/" }]),
+    );
+    let message = overview(&sandbox)["apps"][1]["configError"].to_string();
+    assert!(message.contains("openUrls"), "{message}");
+    sandbox.configure("other", "openUrls", json!([]));
     sandbox.error(&["start", "app"], "config_invalid");
 
     let first = sandbox.json(&["start", "app", "--build"]);
