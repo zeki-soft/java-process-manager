@@ -5,7 +5,9 @@ import {
 } from "./backend";
 import { BATCH_LABELS, BatchButtons, BatchConfirm, batchTargets, groupsOf } from "./Batch";
 import { isUnbuilt, appState, formatClock, formatExitCode, formatPorts, formatTime, restartNote } from "./format";
+import { OpenLink, PortLinks } from "./OpenLink";
 import { ProcessName } from "./ProcessName";
+import { linkUrl } from "./quickOpen";
 import { isHighLoad, type LoadHistory, StartedCell, UsageCell } from "./usage";
 
 const FILTERS = [
@@ -411,6 +413,13 @@ function AppRow({ app, highLoad, selected, pending, failure, disabled, refresh, 
           {app.workingDirectory && (
             <small className="path-line" title={app.workingDirectory}>{app.workingDirectory}</small>
           )}
+          {running && app.openUrls && app.openUrls.length > 0 && (
+            <div className="app-links">
+              {app.openUrls.map((link, index) => (
+                <OpenLink key={index} url={linkUrl(link, app)} className="named">{link.name ?? link.url} ↗</OpenLink>
+              ))}
+            </div>
+          )}
           {app.registered === false && <small className="muted-tag">登録情報なし</small>}
         </td>
         <td>
@@ -423,7 +432,7 @@ function AppRow({ app, highLoad, selected, pending, failure, disabled, refresh, 
         )}
         <td className="number mono cell-pid">{app.pid ?? "-"}</td>
         <td className="number mono cell-ports">
-          {running ? formatPorts(app.ports) : app.configuredPorts && app.configuredPorts.length > 0 ? (
+          {running ? <PortLinks ports={app.ports} links={app.openUrls} /> : app.configuredPorts && app.configuredPorts.length > 0 ? (
             <small className="mono">予定 {app.configuredPorts.join(", ")}</small>
           ) : formatPorts(app.ports)}
         </td>

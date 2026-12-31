@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
-  type AppOverview, type AppSettings, type BackendError, type GitConfig, type GitInfo, type Imported, type SettingsPath, type SettingsView,
+  type AppOverview, type AppSettings, type BackendError, type GitConfig, type GitInfo, type Imported, type OpenUrl, type SettingsPath, type SettingsView,
   appSettings, deleteAppSettings, gitLabel, inspectGit, pickAppPath, saveAppSettings, toBackendError,
 } from "./backend";
 import { type RestartForm, toAutoRestart, toRestartForm } from "./autoRestart";
@@ -8,6 +8,7 @@ import { type BuildForm, toBuild, toBuildForm } from "./build";
 import { type HealthForm, toHealthCheck, toHealthForm } from "./healthCheck";
 import { importNotes, maskedFields, suggestId } from "./imported";
 import { JdkField } from "./JdkField";
+import { toOpenUrls } from "./quickOpen";
 
 type EnvRow = { key: number; name: string; value: string; protected: boolean; originalName?: string };
 
@@ -222,6 +223,7 @@ export function SettingsDialog({ app, source, groups, onClose, onSaved }: Props)
           group: form.group?.trim() || null,
           jdk: form.jdk || null,
           ports: portNumbers,
+          openUrls: toOpenUrls(form.openUrls ?? []),
           git: hasGit ? trimmedGit : null,
           ...checked,
           env: Object.fromEntries(env.filter((row) => !row.protected).map((row) => [row.name, row.value])),
@@ -409,6 +411,16 @@ export function SettingsDialog({ app, source, groups, onClose, onSaved }: Props)
                 )}
               </div>
             </details>
+            <details>
+              <summary>ブラウザで開くURL（任意）</summary>
+              <div className="settings-fields">
+                <LinkRows links={form.openUrls ?? []} change={(openUrls) => change({ openUrls })} />
+                <small>
+                  実行中のアプリの行から開けます。「/」で始めると、待ち受け中のポートで開きます。
+                  httpsなどを使うときは、https://localhost:8443/ のように書きます。このPCのURLだけを登録できます。
+                </small>
+              </div>
+            </details>
             <details open={source !== undefined}>
               <summary>引数・環境変数・ポート</summary>
               <div className="settings-fields">
@@ -485,6 +497,25 @@ function PathField({ label, value, required, placeholder, onChange, browse }: {
     <div className="settings-path">
       <label>{label}<input value={value} required={required} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} /></label>
       <button type="button" aria-label={`${label}を選択`} onClick={browse}>参照…</button>
+    </div>
+  );
+}
+
+function LinkRows({ links, change }: { links: OpenUrl[]; change: (links: OpenUrl[]) => void }) {
+  const update = (index: number, fields: Partial<OpenUrl>) =>
+    change(links.map((link, i) => (i === index ? { ...link, ...fields } : link)));
+  return (
+    <div className="settings-list">
+      {links.map((link, index) => (
+        <div className="settings-link" key={index}>
+          <input aria-label={`URLの名前 ${index + 1}`} placeholder="名前（省略可）" maxLength={40} value={link.name ?? ""}
+            onChange={(e) => update(index, { name: e.target.value })} />
+          <input aria-label={`開くURL ${index + 1}`} placeholder="/swagger-ui.html" value={link.url}
+            onChange={(e) => update(index, { url: e.target.value })} />
+          <button type="button" aria-label={`開くURL ${index + 1} を削除`} onClick={() => change(links.filter((_, i) => i !== index))}>削除</button>
+        </div>
+      ))}
+      <button type="button" onClick={() => change([...links, { name: null, url: "" }])}>URLを追加</button>
     </div>
   );
 }

@@ -675,8 +675,51 @@ pre {
   white-space: nowrap;
 }
 
+.open-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+}
+
+.open-link:hover:enabled {
+  background: none;
+  text-decoration: underline;
+}
+
+.open-link.named {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.88em;
+}
+
+.open-error {
+  display: block;
+  color: var(--bad);
+  overflow-wrap: anywhere;
+}
+
+.app-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem 0.8rem;
+  margin-top: 0.15rem;
+}
+
+.app-links > span {
+  max-width: 100%;
+}
+
 .cell-ports {
   white-space: normal;
+}
+
+.port-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.6rem;
 }
 
 .actions {
@@ -1306,6 +1349,7 @@ dialog::backdrop {
 .settings-grid,
 .settings-path,
 .settings-argument,
+.settings-link,
 .settings-env-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -1316,6 +1360,10 @@ dialog::backdrop {
 .settings-path,
 .settings-argument {
   grid-template-columns: minmax(0, 1fr) max-content;
+}
+
+.settings-link {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) max-content;
 }
 
 .settings-env-row {
