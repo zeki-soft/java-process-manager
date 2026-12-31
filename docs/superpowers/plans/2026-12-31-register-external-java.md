@@ -28,7 +28,7 @@
 
 **Interfaces:**
 - `java::import(pid: u32, started_at: DateTime<Utc>) -> Result<Imported, ImportError>`
-- `Imported { jdk, working_directory, jar, classpath, main_class, jvm_options, args, ports, masked, removed, argument_files, module }`
+- `Imported { jdk, working_directory, jar, classpath, main_class, jvm_options, args, ports, masked, removed, missing_classpath, argument_files, module }`
 
 - [ ] 単体テストと、本物のJavaを使うテストを書いて失敗を確認し、実装する
 
@@ -38,7 +38,7 @@
 
 **Interfaces:**
 - コマンド `set_process_name(pid, name)`、`import_process(pid, startedAt)`
-- `suggestId(imported, usedIds): string`、`importNotes(imported): string[]`
+- `suggestId(imported, usedIds): string`、`importNotes(imported): ImportNote[]`
 
 - [ ] 画面のテストを書いて失敗を確認し、実装する
 - [ ] 本物の外部起動のJavaを、名付けて、登録して、起動できることを確かめる
