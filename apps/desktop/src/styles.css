@@ -484,7 +484,7 @@ table {
 }
 
 .col-ext-actions {
-  width: 7.4rem;
+  width: 11.4rem;
 }
 
 th {
@@ -534,6 +534,24 @@ tr.selectable.selected td:first-child {
 
 .app-name {
   font-weight: 600;
+}
+
+.process-name > button {
+  padding: 0 0.3rem;
+}
+
+.process-name .dialog-body p {
+  margin: 0.6rem 0 0;
+}
+
+.process-name input {
+  width: 100%;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
 }
 
 .process-origin {
@@ -655,6 +673,10 @@ pre {
 .number {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.cell-ports {
+  white-space: normal;
 }
 
 .actions {
@@ -1346,6 +1368,36 @@ dialog::backdrop {
 
 .settings-dialog ul.warning {
   padding-inline-start: 1.5rem;
+}
+
+.import-notes {
+  margin-bottom: 0.75rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--warning-border);
+  border-radius: 4px;
+  background: var(--warning-bg);
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
+.warning + .import-notes {
+  margin-top: 0.6rem;
+}
+
+.import-notes code {
+  display: block;
+  word-break: break-all;
+  font-family: var(--font-mono);
+}
+
+.import-notes p,
+.import-notes ul {
+  margin: 0;
+}
+
+.import-notes ul {
+  margin-top: 0.3rem;
+  padding-inline-start: 1.2rem;
 }
 
 .settings-git-actions {

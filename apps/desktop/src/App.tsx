@@ -14,7 +14,7 @@ import { ExternalTable } from "./ExternalTable";
 import { LogDialog } from "./LogDialog";
 import { LogPreviewPane } from "./LogPreviewPane";
 import { McpDialog } from "./McpDialog";
-import { SettingsDialog } from "./SettingsDialog";
+import { type ImportSource, SettingsDialog } from "./SettingsDialog";
 import { useOverview } from "./useOverview";
 
 const LABELS = {
@@ -26,7 +26,7 @@ const LABELS = {
 export default function App() {
   const { overview, load, updatedAt, connection, refresh, connect } = useOverview();
   const [logApp, setLogApp] = useState<{ app: AppOverview; build?: boolean } | null>(null);
-  const [settings, setSettings] = useState<{ app: AppOverview | null } | null>(null);
+  const [settings, setSettings] = useState<{ app: AppOverview | null; imported?: ImportSource } | null>(null);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewHeight, setPreviewHeight] = useState(230);
@@ -290,7 +290,16 @@ export default function App() {
                     そのほかのJava <span className="count-tag">{overview.external.length}</span>
                   </h2>
                 </div>
-                <ExternalTable processes={overview.external} load={load} disabled={disabled} refresh={refresh} />
+                <ExternalTable
+                  processes={overview.external}
+                  load={load}
+                  disabled={disabled}
+                  refresh={refresh}
+                  register={(imported, name) => setSettings({
+                    app: null,
+                    imported: { imported, name, usedIds: overview.apps.map((app) => app.id) },
+                  })}
+                />
                 {overview.unreadableCount > 0 && (
                   <p className="footnote">
                     権限不足などで、Javaかどうか確認できないプロセスが{overview.unreadableCount}個あります。
@@ -325,7 +334,7 @@ export default function App() {
 
       {logApp && <LogDialog app={logApp.app} build={logApp.build} onClose={() => setLogApp(null)} />}
       {mcpOpen && <McpDialog apps={apps} onClose={() => setMcpOpen(false)} />}
-      {settings && <SettingsDialog app={settings.app} groups={groupsOf(apps)} onClose={() => setSettings(null)} onSaved={() => {
+      {settings && <SettingsDialog app={settings.app} source={settings.imported} groups={groupsOf(apps)} onClose={() => setSettings(null)} onSaved={() => {
         setSettings(null);
         void refresh();
       }} />}

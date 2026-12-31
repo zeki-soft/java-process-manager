@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { type BackendError, type JavaProcess, gitLabel, stopExternal, toBackendError } from "./backend";
+import {
+  type BackendError, type Imported, type JavaProcess, gitLabel, importProcess, stopExternal, toBackendError,
+} from "./backend";
 import { formatPorts, formatTime, UNKNOWN } from "./format";
+import { ProcessName } from "./ProcessName";
 import { isHighLoad, type LoadHistory, StartedCell, UsageCell } from "./usage";
 
 type Props = {
@@ -8,12 +11,34 @@ type Props = {
   load: LoadHistory;
   disabled: boolean;
   refresh: () => Promise<void>;
+  /** 読み取った内容で、登録の画面を開く。 */
+  register: (imported: Imported, displayName: string | null) => void;
 };
 
-export function ExternalTable({ processes, load, disabled, refresh }: Props) {
+/** 登録できない理由。できるなら `undefined`。 */
+function registerBlocker({ name, command, startedAt }: JavaProcess): string | undefined {
+  if (!/^javaw?\.exe$/i.test(name)) return "java.exe か javaw.exe で起動したものだけを登録できます";
+  if (command === null || startedAt === null) return "起動コマンドか起動時刻を読めないため、登録できません";
+  return undefined;
+}
+
+export function ExternalTable({ processes, load, disabled, refresh, register }: Props) {
   const [target, setTarget] = useState<JavaProcess | null>(null);
   const [stopping, setStopping] = useState<number | null>(null);
+  const [importing, setImporting] = useState(false);
   const [failure, setFailure] = useState<BackendError | null>(null);
+
+  const startRegister = async ({ pid, startedAt, displayName }: JavaProcess) => {
+    setFailure(null);
+    if (startedAt === null) return;
+    setImporting(true);
+    try {
+      register(await importProcess(pid, startedAt), displayName ?? null);
+    } catch (error) {
+      setFailure(toBackendError(error));
+    }
+    setImporting(false);
+  };
 
   const stop = async ({ pid, startedAt }: JavaProcess) => {
     setTarget(null);
@@ -71,6 +96,14 @@ export function ExternalTable({ processes, load, disabled, refresh }: Props) {
                   {process.displayName && (
                     <span className="process-origin">({process.name})</span>
                   )}
+                  <ProcessName
+                    pid={process.pid}
+                    name={process.name}
+                    displayName={process.displayName}
+                    registered={false}
+                    disabled={disabled}
+                    refresh={refresh}
+                  />
                   {process.git && (
                     <span className="git-badge" title={process.git.worktreePath}>
                       {gitLabel(process.git)}
@@ -90,9 +123,17 @@ export function ExternalTable({ processes, load, disabled, refresh }: Props) {
                 high={isHighLoad(load, process)}
               />
               <td className="number mono cell-pid">{process.pid}</td>
-              <td className="number mono">{formatPorts(process.ports)}</td>
+              <td className="number mono cell-ports">{formatPorts(process.ports)}</td>
               <StartedCell startedAt={process.startedAt} uptimeSeconds={process.uptimeSeconds} />
               <td className="actions">
+                <button
+                  type="button"
+                  title={registerBlocker(process)}
+                  disabled={disabled || importing || registerBlocker(process) !== undefined}
+                  onClick={() => void startRegister(process)}
+                >
+                  登録…
+                </button>
                 <button
                   type="button"
                   className="danger"
