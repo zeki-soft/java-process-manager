@@ -1,7 +1,9 @@
 //! 実行中のJavaプロセスの検出。Windowsの情報だけを読み、対象のプロセスには触れない。
 
+mod import;
 mod mask;
 mod windows;
+pub use import::{ImportError, Imported, import};
 pub(crate) use windows::listening_ports;
 
 use std::{io, path::Path};
@@ -178,6 +180,16 @@ pub(crate) fn uptime(started_at: Option<DateTime<Utc>>) -> Option<u64> {
 }
 
 /// Windowsは作業フォルダを末尾の `\` 付きで持つため、`C:\` のような最上位以外は取り除く。
+/// クラスパスの項目が指すものがあるか。`lib\*` は、フォルダがあるかを見る。
+pub(crate) fn classpath_exists(working_directory: &Path, element: &str) -> bool {
+    let path = working_directory.join(element);
+    if path.file_name().is_some_and(|name| name == "*") {
+        path.parent().is_some_and(Path::is_dir)
+    } else {
+        path.exists()
+    }
+}
+
 fn path_text(path: &Path) -> Option<String> {
     let text = path.to_string_lossy();
     let trimmed = match text.strip_suffix('\\') {

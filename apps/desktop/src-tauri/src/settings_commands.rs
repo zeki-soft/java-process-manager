@@ -1,7 +1,9 @@
+use chrono::{DateTime, Utc};
 use java_manager_core::{
     apps::settings::{DeleteResult, SaveResult, SaveSettings, SettingsView},
     client::Client,
     git::GitInspection,
+    java::{self, Imported},
     jdk::{self, Jdk},
 };
 use serde::Deserialize;
@@ -44,6 +46,19 @@ pub async fn installed_jdks() -> Result<Vec<Jdk>, CommandError> {
             code: "jdk_search".to_owned(),
             message: error.to_string(),
         })
+}
+
+/// 外部起動のJavaの起動コマンドから、登録の初期値を作る。
+#[tauri::command]
+pub async fn import_process(pid: u32, started_at: DateTime<Utc>) -> Result<Imported, CommandError> {
+    let error = |message: String| CommandError {
+        code: "import_failed".to_owned(),
+        message,
+    };
+    tauri::async_runtime::spawn_blocking(move || java::import(pid, started_at))
+        .await
+        .map_err(|e| error(e.to_string()))?
+        .map_err(|e| error(e.to_string()))
 }
 
 #[derive(Deserialize)]

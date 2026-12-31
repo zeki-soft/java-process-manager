@@ -1,22 +1,27 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
-  type AppOverview, type AppSettings, type BackendError, type GitConfig, type GitInfo, type SettingsPath, type SettingsView,
+  type AppOverview, type AppSettings, type BackendError, type GitConfig, type GitInfo, type Imported, type SettingsPath, type SettingsView,
   appSettings, deleteAppSettings, gitLabel, inspectGit, pickAppPath, saveAppSettings, toBackendError,
 } from "./backend";
 import { type RestartForm, toAutoRestart, toRestartForm } from "./autoRestart";
 import { type BuildForm, toBuild, toBuildForm } from "./build";
 import { type HealthForm, toHealthCheck, toHealthForm } from "./healthCheck";
+import { importNotes, maskedFields, suggestId } from "./imported";
 import { JdkField } from "./JdkField";
 
 type EnvRow = { key: number; name: string; value: string; protected: boolean; originalName?: string };
 
-type Props = { app: AppOverview | null; groups: string[]; onClose: () => void; onSaved: () => void };
+/** 外部起動のJavaから登録するときの初期値。 */
+export type ImportSource = { imported: Imported; name: string | null; usedIds: string[] };
 
-export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
+type Props = { app: AppOverview | null; source?: ImportSource; groups: string[]; onClose: () => void; onSaved: () => void };
+
+export function SettingsDialog({ app, source, groups, onClose, onSaved }: Props) {
   const [duplicating, setDuplicating] = useState(false);
   const id = duplicating ? null : (app?.id ?? null);
   const sourceId = app?.id ?? null;
   const dialog = useRef<HTMLDialogElement>(null);
+  const errorBox = useRef<HTMLParagraphElement>(null);
   const nextKey = useRef(0);
   const [reload, setReload] = useState(0);
   const [view, setView] = useState<SettingsView | null>(null);
@@ -36,15 +41,17 @@ export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
   const [error, setError] = useState<BackendError | null>(null);
 
   useEffect(() => { dialog.current?.showModal(); }, []);
+  // 下のほうを入力していても、保存できない理由に気づけるようにする。
+  useEffect(() => { if (error) errorBox.current?.scrollIntoView?.({ block: "nearest" }); }, [error]);
   useEffect(() => {
     let active = true;
     void appSettings(sourceId).then((snapshot) => {
       if (!active) return;
-      const data = snapshot.config;
+      const data = snapshot.config && source ? withImported(snapshot.config, source) : snapshot.config;
       setView(snapshot);
       setForm(data);
       setPorts(data?.ports?.join(", ") ?? "");
-      setMode(data?.mainClass ? "class" : "jar");
+      setMode(data?.mainClass || (source && !data?.jar) ? "class" : "jar");
       setHealth(toHealthForm(data?.healthCheck));
       setRestart(toRestartForm(data?.autoRestart));
       setBuild(toBuildForm(data?.build));
@@ -62,14 +69,16 @@ export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
       }
       nextKey.current = rows.length;
       setEnv(rows);
-      if (data?.workingDirectory) {
+      if (data?.workingDirectory && source) {
+        void detectGitFor(data.workingDirectory, true);
+      } else if (data?.workingDirectory) {
         void inspectGit(data.workingDirectory).then((result) => {
           if (active) setWorktrees(result?.worktrees ?? []);
         }).catch(() => {});
       }
     }).catch((error) => { if (active) setError(toBackendError(error)); });
     return () => { active = false; };
-  }, [sourceId, reload]);
+  }, [sourceId, source, reload]);
 
   const touch = () => {
     setWarnings([]);
@@ -178,6 +187,17 @@ export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
       setError({ code: "config_invalid", message: "環境変数名の空欄または重複があります。" });
       return;
     }
+    const config: AppSettings = {
+      ...form,
+      jar: mode === "jar" ? form.jar : null,
+      mainClass: mode === "class" ? form.mainClass : null,
+      classpath: mode === "class" ? form.classpath : [],
+    };
+    const masked = source ? maskedFields(config) : [];
+    if (masked.length > 0) {
+      setError({ code: "config_invalid", message: `伏せた値（***）が残っています。本来の値に直すか、削除してください: ${masked.join("、")}` });
+      return;
+    }
     let checked: Pick<AppSettings, "healthCheck" | "autoRestart" | "build">;
     try {
       checked = { healthCheck: toHealthCheck(health), autoRestart: toAutoRestart(restart), build: toBuild(build) };
@@ -197,13 +217,10 @@ export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
         revision: view.revision,
         originalId: id,
         config: {
-          ...form,
+          ...config,
           name: form.name || null,
           group: form.group?.trim() || null,
           jdk: form.jdk || null,
-          jar: mode === "jar" ? form.jar : null,
-          mainClass: mode === "class" ? form.mainClass : null,
-          classpath: mode === "class" ? form.classpath : [],
           ports: portNumbers,
           git: hasGit ? trimmedGit : null,
           ...checked,
@@ -246,7 +263,7 @@ export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
       </header>
       <form className="settings-form" onSubmit={(event) => void submit(event)}>
         <div className="dialog-body">
-          {error && <p role="alert" className="warning">{error.message}</p>}
+          {error && <p ref={errorBox} role="alert" className="warning">{error.message}</p>}
           {error?.code === "settings_changed" && (
             <button type="button" onClick={() => {
               setView(null);
@@ -257,6 +274,17 @@ export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
           )}
           {view?.configError && <p role="alert" className="warning">{view.configError}</p>}
           {!view && !error && <p role="status">設定を読み込み中…</p>}
+          {form && source && (
+            <section className="import-notes" aria-label="取り込みの確認">
+              <p>実行中のJavaから読み取りました。保存するまで登録されません。</p>
+              <ul>{importNotes(source.imported).map(({ text, values }) => (
+                <li key={text}>
+                  {text}
+                  {values?.map((value, index) => <code key={index}>{value}</code>)}
+                </li>
+              ))}</ul>
+            </section>
+          )}
           {form && !deleting && (
           <fieldset disabled={busy} className="settings-fields">
             <div className="settings-grid">
@@ -381,7 +409,7 @@ export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
                 )}
               </div>
             </details>
-            <details>
+            <details open={source !== undefined}>
               <summary>引数・環境変数・ポート</summary>
               <div className="settings-fields">
                 <StringRows title="JVMオプション" values={form.jvmOptions} change={(jvmOptions) => change({ jvmOptions })} />
@@ -439,6 +467,14 @@ export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
       </form>
     </dialog>
   );
+}
+
+function withImported(config: AppSettings, { imported, name, usedIds }: ImportSource): AppSettings {
+  const { jdk, jar, classpath, mainClass, jvmOptions, args, ports, workingDirectory } = imported;
+  return {
+    ...config, id: suggestId(imported, usedIds), name, jdk, jar, classpath, mainClass, jvmOptions, args, ports,
+    workingDirectory: workingDirectory ?? "",
+  };
 }
 
 function PathField({ label, value, required, placeholder, onChange, browse }: {

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use java_manager_core::{
-    apps::{AppStatus, LaunchOptions, Overview, StoppedProcess},
+    apps::{AppStatus, LaunchOptions, Overview, ProcessNameResult, StoppedProcess},
     batch::{BatchResult, Operation, Options, Target},
     client::{Client, ClientError},
     launch,
@@ -135,6 +135,17 @@ async fn stop_external(
     Ok(client.stop_external(pid, started_at).await?)
 }
 
+/// 実行中のJavaに名前を付ける。`None` なら外す。
+#[tauri::command]
+async fn set_process_name(
+    pid: u32,
+    name: Option<String>,
+) -> Result<ProcessNameResult, CommandError> {
+    Ok(Client::for_current_user()?
+        .set_process_name(pid, name)
+        .await?)
+}
+
 #[tauri::command]
 fn autostart_status() -> Result<bool, CommandError> {
     autostart::is_enabled().map_err(|error| CommandError {
@@ -222,6 +233,7 @@ fn main() {
             restart_app,
             batch_apps,
             stop_external,
+            set_process_name,
             log_commands::log_runs,
             log_commands::log_page,
             log_commands::search_log,
@@ -234,6 +246,7 @@ fn main() {
             settings_commands::pick_app_path,
             settings_commands::inspect_git,
             settings_commands::installed_jdks,
+            settings_commands::import_process,
             autostart_status,
             set_autostart,
             updater::check_update,

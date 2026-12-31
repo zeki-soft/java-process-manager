@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     git::{GitConfig, GitInfo},
-    java::listening_ports,
+    java::{classpath_exists, listening_ports},
 };
 
 pub use super::config::AppConfig;
@@ -258,17 +258,13 @@ fn validate_paths_and_args(config: &AppConfig) -> Result<(), AppError> {
         return Err(invalid("メインクラスを入力してください".to_owned()));
     }
     for element in config.classpath.iter().flat_map(|part| part.split(';')) {
-        let path = config.working_directory.join(element);
-        let exists = if path.file_name().is_some_and(|name| name == "*") {
-            path.parent().is_some_and(Path::is_dir)
-        } else {
-            path.exists()
-        };
         // ビルドで作るクラスのフォルダなどは、まだなくてもよい。
-        if (!exists && config.build.is_none()) || element.trim().is_empty() {
+        let missing =
+            config.build.is_none() && !classpath_exists(&config.working_directory, element);
+        if missing || element.trim().is_empty() {
             return Err(invalid(format!(
                 "クラスパスの項目が見つかりません（{}）",
-                path.display()
+                config.working_directory.join(element).display()
             )));
         }
     }

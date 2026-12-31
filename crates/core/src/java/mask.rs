@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-const MASK: &str = "***";
+pub const MASK: &str = "***";
 const SENSITIVE: &str = r"(?:passwo?r?d|pwd|passphrase|secret|token|credential|api[-_.]?key|access[-_.]?key|private[-_.]?key)";
 
 /// `-Dkey=値` や `KEY=値` のように、引数全体が1つの設定になっているもの。

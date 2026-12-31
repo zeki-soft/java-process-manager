@@ -5,6 +5,7 @@ import {
 } from "./backend";
 import { BATCH_LABELS, BatchButtons, BatchConfirm, batchTargets, groupsOf } from "./Batch";
 import { isUnbuilt, appState, formatClock, formatExitCode, formatPorts, formatTime, restartNote } from "./format";
+import { ProcessName } from "./ProcessName";
 import { isHighLoad, type LoadHistory, StartedCell, UsageCell } from "./usage";
 
 const FILTERS = [
@@ -154,6 +155,7 @@ export function AppTable({
         pending={pending[app.id]}
         failure={failure}
         disabled={disabled}
+        refresh={refresh}
         onSelect={() => onSelect?.(app.id)}
         showLogs={(build) => showLogs(app, build)}
         showSettings={() => showSettings(app)}
@@ -282,13 +284,14 @@ type RowProps = {
   pending: string | undefined;
   failure: FailureState | undefined;
   disabled: boolean;
+  refresh: () => Promise<void>;
   onSelect: () => void;
   showLogs: (build?: boolean) => void;
   showSettings: () => void;
   run: (label: string, action: "start" | "restart" | "stop", operation: () => Promise<unknown>, build?: boolean) => void;
 };
 
-function AppRow({ app, highLoad, selected, pending, failure, disabled, onSelect, showLogs, showSettings, run }: RowProps) {
+function AppRow({ app, highLoad, selected, pending, failure, disabled, refresh, onSelect, showLogs, showSettings, run }: RowProps) {
   const running = app.state === "running";
   const building = Boolean(app.buildingSince);
   const locked = disabled || building || pending !== undefined;
@@ -385,6 +388,16 @@ function AppRow({ app, highLoad, selected, pending, failure, disabled, onSelect,
             {app.displayName && app.displayName !== app.name && (
               <span className="process-origin">({app.name})</span>
             )}
+            {running && app.pid !== null && (
+              <ProcessName
+                pid={app.pid}
+                name={app.name}
+                displayName={app.displayName}
+                registered
+                disabled={locked}
+                refresh={refresh}
+              />
+            )}
             {app.git && (
               <span
                 className={`git-badge${app.git.missing || app.orphanedWorktree ? " missing" : ""}`}
@@ -409,7 +422,7 @@ function AppRow({ app, highLoad, selected, pending, failure, disabled, onSelect,
           <td className="number mono">-</td>
         )}
         <td className="number mono cell-pid">{app.pid ?? "-"}</td>
-        <td className="number mono">
+        <td className="number mono cell-ports">
           {running ? formatPorts(app.ports) : app.configuredPorts && app.configuredPorts.length > 0 ? (
             <small className="mono">予定 {app.configuredPorts.join(", ")}</small>
           ) : formatPorts(app.ports)}

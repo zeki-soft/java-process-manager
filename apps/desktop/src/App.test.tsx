@@ -1155,6 +1155,93 @@ test("外部起動は、確認してから起動時刻を添えて強制終了�
   expect(within(external).getByRole("alert").textContent).toContain("もうありません");
 });
 
+test("実行中のJavaに名前を付け、空にすると外す", async () => {
+  await open();
+  // 止まっているアプリには、名前を付ける相手がいない。
+  expect(within(row("adminアプリ")).queryByRole("button", { name: /名前を付ける/ })).toBeNull();
+  await click(button(row("apiアプリ"), "apiアプリに名前を付ける"));
+  let dialog = screen.getByRole("dialog", { name: "apiアプリ（PID 100）の名前" });
+  expect(within(dialog).getByText(/設定の「表示名」/)).toBeTruthy();
+  expect(within(dialog).queryByRole("button", { name: "名前を外す" })).toBeNull();
+  await click(button(dialog, "キャンセル"));
+
+  handlers.set_process_name = ({ name }) => {
+    if (name === "だめ") throw { code: "process_not_found", message: "見つかりません" };
+    data = { ...data, external: [{ ...idea, displayName: name as string | null }] };
+    return {};
+  };
+  const input = () => within(dialog).getByLabelText<HTMLInputElement>("名前");
+  await click(screen.getByRole("button", { name: "idea64.exeに名前を付ける" }));
+  dialog = screen.getByRole("dialog", { name: "idea64.exe（PID 9032）の名前" });
+  fireEvent.change(input(), { target: { value: "だめ" } });
+  await click(button(dialog, "保存"));
+  expect(within(dialog).getByRole("alert").textContent).toBe("見つかりません");
+  fireEvent.change(input(), { target: { value: " 開発用IDE " } });
+  await click(button(dialog, "保存"));
+  expect(calls("set_process_name").at(-1)?.[1]).toEqual({ pid: 9032, name: "開発用IDE" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText("開発用IDE")).toBeTruthy();
+
+  await click(screen.getByRole("button", { name: "開発用IDEに名前を付ける" }));
+  dialog = screen.getByRole("dialog");
+  expect(input().value).toBe("開発用IDE");
+  await click(button(dialog, "名前を外す"));
+  expect(calls("set_process_name").at(-1)?.[1]).toEqual({ pid: 9032, name: null });
+  expect(screen.getByText("idea64.exe")).toBeTruthy();
+});
+
+test("外部起動のJavaを読み取って登録し、伏せた値が残っていれば保存しない", async () => {
+  const java = { ...idea, pid: 500, name: "java.exe", displayName: "受注API", command: "java.exe -jar api.jar" };
+  data.external = [idea, java, { ...java, pid: 501, displayName: "読めない", command: null }];
+  handlers.app_settings = () => ({
+    revision: "r1", config: { ...formData, id: "", name: null, jar: null, workingDirectory: "" }, protectedEnv: [], configError: null,
+  });
+  handlers.save_app_settings = () => ({ saved: true, warnings: [] });
+  let gone = true;
+  handlers.import_process = () => {
+    if (gone) throw { code: "import_failed", message: "確認したJavaプロセスはもうありません" };
+    return {
+      jdk: "C:\\jdk-21", workingDirectory: "C:\\work\\orders", jar: "target\\api-1.0.jar", classpath: [], mainClass: null,
+      jvmOptions: ["-Xmx1g", "-Ddb.password=***"], args: ["--trace"], ports: [8081],
+      masked: ["-Ddb.password=***"], removed: ["-Xdebug"], missingClasspath: [], argumentFiles: [], module: null,
+    };
+  };
+  await open();
+  const register = (name: string) => button(screen.getByText(name).closest("tr") as HTMLElement, "登録…");
+  expect(register("idea64.exe").disabled).toBe(true);
+  expect(register("読めない").disabled).toBe(true);
+  expect(register("読めない").title).toMatch(/読めない/);
+
+  await click(register("受注API"));
+  expect(screen.getByRole("alert").textContent).toBe("確認したJavaプロセスはもうありません");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  gone = false;
+  await click(register("受注API"));
+  expect(calls("import_process").at(-1)?.[1]).toEqual({ pid: 500, startedAt: idea.startedAt });
+  const dialog = screen.getByRole("dialog", { name: "アプリを追加" });
+  const value = (label: string) => within(dialog).getByLabelText<HTMLInputElement>(label).value;
+  // 「api」は登録済みなので、番号を付ける。
+  expect([value("アプリID"), value("表示名"), value("作業フォルダ"), value("予定TCPポート")])
+    .toEqual(["api-2", "受注API", "C:\\work\\orders", "8081"]);
+  const notes = within(dialog).getByRole("region", { name: "取り込みの確認" });
+  expect(notes.textContent).toContain("-Ddb.password=***");
+  expect(notes.textContent).toContain("-Xdebug");
+  expect(calls("inspect_git")[0][1]).toEqual({ path: "C:\\work\\orders" });
+
+  await click(button(dialog, "保存"));
+  expect(within(dialog).getByRole("alert").textContent).toMatch(/JVMオプション 2$/);
+  expect(calls("save_app_settings")).toHaveLength(0);
+  await click(button(dialog, "JVMオプション 2 を削除"));
+  await click(button(dialog, "保存"));
+  const { draft } = calls("save_app_settings")[0][1] as { draft: { originalId: null; config: AppSettings } };
+  expect(draft.originalId).toBeNull();
+  expect(draft.config).toMatchObject({
+    id: "api-2", name: "受注API", jdk: "C:\\jdk-21", jar: "target\\api-1.0.jar", mainClass: null,
+    jvmOptions: ["-Xmx1g"], args: ["--trace"], ports: [8081],
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 test("ログを追尾し、出力種別と起動履歴を切り替えて表示中の内容を保存する", async () => {
   handlers.log_runs = () => [
     { id: "latest", startedAt: "2026-12-28T03:00:00Z" },

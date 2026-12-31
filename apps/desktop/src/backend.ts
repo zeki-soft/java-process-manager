@@ -179,6 +179,27 @@ export type InstalledJdk = {
   jre: boolean;
   javaHome: boolean;
 };
+/** 外部起動のJavaから読んだ、登録の初期値。秘密らしい値は `***` に伏せてある。 */
+export type Imported = {
+  jdk: string | null;
+  workingDirectory: string | null;
+  jar: string | null;
+  classpath: string[];
+  mainClass: string | null;
+  jvmOptions: string[];
+  args: string[];
+  ports: number[];
+  /** 値を伏せた引数。 */
+  masked: string[];
+  /** IDEやデバッガーのためのもので、除いた引数。 */
+  removed: string[];
+  /** 実在しないので除いた、クラスパスの項目。 */
+  missingClasspath: string[];
+  /** 中身を取り込めない引数ファイル。 */
+  argumentFiles: string[];
+  /** 登録では使えない、モジュールでの起動。 */
+  module: string | null;
+};
 export type SettingsPath = "jdk" | "jar" | "workingDirectory" | "worktreePath" | "buildDirectory";
 
 export type LogStream = "stdout" | "stderr";
@@ -246,6 +267,10 @@ export const mcpServerPath = () => invoke<string>("mcp_server_path");
 /** 起動時刻は、確認した相手と同じかの照合に使う。 */
 export const stopExternal = (pid: number, startedAt: string) =>
   invoke("stop_external", { pid, startedAt });
+export const importProcess = (pid: number, startedAt: string) =>
+  invoke<Imported>("import_process", { pid, startedAt });
+/** 実行中のJavaに名前を付ける。`null` なら外す。 */
+export const setProcessName = (pid: number, name: string | null) => invoke("set_process_name", { pid, name });
 export const fetchAutostart = () => invoke<boolean>("autostart_status");
 export const setAutostart = (enabled: boolean) => invoke<boolean>("set_autostart", { enabled });
 export const checkUpdate = () => invoke<UpdateCheckResult>("check_update");
