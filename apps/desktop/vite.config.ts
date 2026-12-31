@@ -7,7 +7,7 @@ export default defineConfig({
   server: {
     // tauri.conf.jsonのdevUrlと合わせる。
     host: "127.0.0.1",
-    port: 1420,
+    port: 45120,
     strictPort: true,
     watch: { ignored: ["**/src-tauri/**"] },
   },
