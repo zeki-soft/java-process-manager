@@ -15,13 +15,15 @@ use tokio::time::{Instant, sleep};
 use windows_sys::Win32::{
     Foundation::CloseHandle,
     System::Threading::{
-        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CreateProcessW, DETACHED_PROCESS,
-        PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT,
+        CreateProcessW, DETACHED_PROCESS, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+        STARTUPINFOW,
     },
 };
 
 use crate::{
     client::{Client, ClientError},
+    environment,
     process::ProcessHandle,
     protocol::DaemonInfo,
 };
@@ -109,6 +111,8 @@ fn create_process(exe: &Path, flags: PROCESS_CREATION_FLAGS) -> io::Result<Proce
     let mut command_line = wide(Path::new(&format!("\"{}\"", exe.display())));
     // 呼び出し元のフォルダ（ワークツリーなど）を占有して削除できなくしないよう、移しておく。
     let directory = wide(&env::var_os("SystemRoot").map_or_else(|| r"C:\".into(), PathBuf::from));
+    // 補えなくても起動はできるので、失敗したら呼び出し元の環境をそのまま渡す。
+    let environment = environment::completed_block().ok();
     let startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
         ..Default::default()
@@ -122,8 +126,10 @@ fn create_process(exe: &Path, flags: PROCESS_CREATION_FLAGS) -> io::Result<Proce
             ptr::null(),
             ptr::null(),
             0,
-            flags,
-            ptr::null(),
+            flags | CREATE_UNICODE_ENVIRONMENT,
+            environment
+                .as_ref()
+                .map_or(ptr::null(), |block| block.as_ptr().cast()),
             directory.as_ptr(),
             &startup,
             &mut process,

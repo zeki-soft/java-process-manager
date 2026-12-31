@@ -3,6 +3,7 @@
 pub mod apps;
 pub mod batch;
 pub mod client;
+mod environment;
 pub mod git;
 pub mod java;
 pub mod jdk;

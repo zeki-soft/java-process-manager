@@ -70,6 +70,11 @@ public class App {
             }
             Thread.sleep(120_000);
         }
+        if (mode.equals("env")) {
+            Files.writeString(dir.resolve("ready.txt"),
+                System.getenv("OS") + "|" + System.getenv("NUMBER_OF_PROCESSORS"));
+            Thread.sleep(120_000);
+        }
         if (mode.equals("web")) {
             var address = new java.net.InetSocketAddress("127.0.0.1", Integer.parseInt(args[1]));
             var server = com.sun.net.httpserver.HttpServer.create(address, 0);
@@ -609,6 +614,22 @@ fn restart_that_cannot_launch_counts_and_explains_why() {
     let error = last["autoRestart"]["lastError"].as_str().unwrap();
     assert!(error.contains(&port.to_string()), "{error}");
     assert_eq!(sandbox.runs(), 1);
+}
+
+/// Codexなどは、MCPサーバーに一部の環境変数しか渡さない。
+#[test]
+fn the_daemon_fills_in_environment_variables_its_caller_lacks() {
+    let sandbox = Sandbox::new("env");
+    sandbox.register(&[("app", &["env"])]);
+    let output = sandbox
+        .command(&["start", "app"])
+        .env_remove("OS")
+        .env("NUMBER_OF_PROCESSORS", "caller")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let seen = fs::read_to_string(sandbox.work().join("ready.txt")).unwrap();
+    assert_eq!(seen, "Windows_NT|caller");
 }
 
 fn is_building(status: &Value) -> bool {
