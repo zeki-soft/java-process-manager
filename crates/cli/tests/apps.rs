@@ -22,6 +22,10 @@ public class App {
         String mode = args.length > 0 ? args[0] : "";
         if (mode.equals("crash")) { System.err.println("設定が足りません"); System.exit(3); }
         if (mode.equals("quick")) { System.out.println("done"); return; }
+        if (mode.equals("signal")) {
+            while (!Files.exists(dir.resolve("exit.txt"))) Thread.sleep(30);
+            System.exit(7);
+        }
         if (mode.equals("late")) { Thread.sleep(3500); System.exit(7); }
         if (mode.equals("protected") && !"機密テスト用-8".equals(System.getenv("JPM_TEST_VALUE"))) { System.exit(43); }
         if (mode.equals("logs")) {
@@ -211,11 +215,17 @@ impl Sandbox {
 
     #[track_caller]
     fn error(&self, args: &[&str], code: &str) -> String {
+        let reply = self.failure(args, code);
+        reply["error"]["message"].as_str().unwrap().to_owned()
+    }
+
+    #[track_caller]
+    fn failure(&self, args: &[&str], code: &str) -> Value {
         let output = self.run(&[args, &["--json"]].concat());
         assert_eq!(output.status.code(), Some(1), "{args:?} {output:?}");
         let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(reply["error"]["code"], code, "{reply}");
-        reply["error"]["message"].as_str().unwrap().to_owned()
+        reply
     }
 
     fn wait_ready(&self) -> String {
@@ -230,7 +240,7 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        for id in ["app", "other"] {
+        for id in ["app", "other", "third"] {
             let _ = self.run(&["stop", id, "--force"]);
         }
         let _ = self.run(&["daemon", "stop"]);
@@ -570,6 +580,140 @@ fn restart_that_cannot_launch_counts_and_explains_why() {
     assert_eq!(sandbox.runs(), 1);
 }
 
+/// 一括操作の結果を `ID:結果` の並びにする。
+fn outcomes(result: &Value) -> Vec<String> {
+    let results = result["results"].as_array().unwrap();
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    results
+        .iter()
+        .map(|app| format!("{}:{}", text(&app["id"]), text(&app["outcome"])))
+        .collect()
+}
+
+#[test]
+fn group_operations_touch_only_the_group_and_skip_what_needs_nothing() {
+    let sandbox = Sandbox::new("group");
+    sandbox.register(&[("app", &[]), ("other", &[]), ("third", &[])]);
+    for id in ["app", "other"] {
+        sandbox.configure(id, "group", json!("backend"));
+    }
+    let first = sandbox.json(&["start", "app"]);
+    let listed = overview(&sandbox);
+    assert_eq!(listed["apps"][0]["group"], "backend");
+    assert_eq!(listed["apps"][2].get("group"), None);
+
+    let started = sandbox.json(&["start", "--group", "backend"]);
+    assert_eq!(outcomes(&started), ["app:skipped", "other:succeeded"]);
+    assert_eq!(started["operation"], "start");
+    assert_eq!(started["group"], "backend");
+    assert_eq!(started["succeeded"], 1);
+    assert_eq!(started["skipped"], 1);
+    assert_eq!(started["failed"], 0);
+    assert_eq!(started["results"][0]["status"]["pid"], first["pid"]);
+    assert_eq!(started["results"][1]["status"]["state"], "running");
+    assert_eq!(sandbox.json(&["status", "third"])["state"], "stopped");
+
+    // 止まっているアプリは、再起動で起動しない。
+    sandbox.json(&["stop", "other"]);
+    let restarted = sandbox.json(&["restart", "--group", "backend"]);
+    assert_eq!(outcomes(&restarted), ["app:succeeded", "other:skipped"]);
+    assert_ne!(restarted["results"][0]["status"]["pid"], first["pid"]);
+
+    let message = sandbox.error(&["stop", "--group", "Backend"], "group_not_found");
+    assert!(message.contains("backend"), "{message}");
+    assert_eq!(sandbox.json(&["status", "app"])["state"], "running");
+
+    // 登録を消した後も動いているアプリは、全体の停止に含める。
+    sandbox.json(&["start", "third"]);
+    sandbox.register(&[("app", &[]), ("other", &[])]);
+    let output = sandbox.run(&["stop", "--all"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("成功2、対象外1、失敗0"), "{text}");
+    for id in ["app", "third"] {
+        assert_eq!(sandbox.json(&["status", id])["state"], "stopped");
+    }
+}
+
+#[test]
+fn group_start_reports_each_failure_and_starts_the_rest() {
+    let sandbox = Sandbox::new("group-failure");
+    sandbox.register(&[("app", &["crash"]), ("other", &[]), ("third", &[])]);
+    let port = free_port();
+    for id in ["app", "other", "third"] {
+        sandbox.configure(id, "group", json!("backend"));
+    }
+    for id in ["other", "third"] {
+        sandbox.configure(id, "ports", json!([port]));
+    }
+    let reply = sandbox.failure(&["start", "--group", "backend"], "partial_failure");
+    assert_eq!(
+        outcomes(&reply),
+        ["app:failed", "other:succeeded", "third:failed"]
+    );
+    assert_eq!(reply["failed"], 2);
+    let error = |index: usize| &reply["results"][index]["error"];
+    assert_eq!(error(0)["code"], "app_start_failed");
+    assert!(
+        error(0)["message"]
+            .as_str()
+            .unwrap()
+            .contains("設定が足りません")
+    );
+    // 予定ポートが重なったら、先に登録したほうだけを起動する。
+    assert_eq!(error(2)["code"], "port_conflict");
+    let message = error(2)["message"].as_str().unwrap();
+    assert!(
+        message.contains(&port.to_string()) && message.contains("other"),
+        "{message}"
+    );
+    assert_eq!(sandbox.json(&["status", "third"])["state"], "stopped");
+
+    let output = sandbox.run(&["start", "--all"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.contains("設定が足りません"), "{text}");
+    assert!(text.contains("成功1、対象外1、失敗1"), "{text}");
+    // otherは予定ポートで待ち受けていないので、thirdも起動できる。
+    assert_eq!(sandbox.json(&["status", "third"])["state"], "running");
+
+    sandbox.json(&["stop", "--all", "--force"]);
+    let reply = sandbox.failure(
+        &["start", "--all", "--allow-port-conflict"],
+        "partial_failure",
+    );
+    assert_eq!(
+        outcomes(&reply),
+        ["app:failed", "other:succeeded", "third:succeeded"]
+    );
+}
+
+#[test]
+fn group_waits_for_readiness_and_stop_cancels_waiting_restarts() {
+    let sandbox = Sandbox::new("group-wait");
+    let port = free_port();
+    sandbox.register(&[("app", &["web", &port.to_string()]), ("other", &["late"])]);
+    sandbox.set_health_check("app", http_check(port, 1));
+    sandbox.configure("other", "autoRestart", json!({ "delaySeconds": 3 }));
+    let reply = sandbox.failure(&["start", "--all", "--wait"], "partial_failure");
+    assert_eq!(outcomes(&reply), ["app:failed", "other:succeeded"]);
+    assert_eq!(reply["results"][0]["error"]["code"], "ready_timeout");
+
+    sandbox.wait_restart("other", |restart| restart["nextRetryAt"].is_string());
+    let stopped = sandbox.json(&["stop", "--all"]);
+    assert_eq!(outcomes(&stopped), ["app:succeeded", "other:succeeded"]);
+    thread::sleep(Duration::from_secs(4));
+    let other = sandbox.json(&["status", "other"]);
+    assert_eq!(other["state"], "failed");
+    assert_eq!(other.get("autoRestart"), None, "{other}");
+
+    // 設定ファイルを読めないときは、対象なしとはせず、誤りを示す。
+    fs::write(sandbox.home.join("apps.json"), "{").unwrap();
+    for args in [&["start", "--all"][..], &["start", "--group", "backend"]] {
+        sandbox.error(args, "config_invalid");
+    }
+}
+
 #[test]
 fn restart_replaces_process() {
     let sandbox = Sandbox::new("restart");
@@ -585,13 +729,14 @@ fn restart_replaces_process() {
 #[test]
 fn app_survives_daemon_and_is_adopted() {
     let sandbox = Sandbox::new("adopt");
-    sandbox.register(&[("app", &[]), ("other", &["late"])]);
+    sandbox.register(&[("app", &[]), ("other", &["signal"])]);
     let started = sandbox.json(&["start", "app"]);
     sandbox.wait_ready();
-    let late = sandbox.json(&["start", "other"])["pid"].as_u64().unwrap();
+    let other = sandbox.json(&["start", "other"])["pid"].as_u64().unwrap();
     sandbox.json(&["daemon", "stop"]);
     assert!(is_running(started["pid"].as_u64().unwrap()));
-    wait_until(|| (!is_running(late)).then_some(()));
+    fs::write(sandbox.work().join("exit.txt"), []).unwrap();
+    wait_until(|| (!is_running(other)).then_some(()));
 
     assert_eq!(sandbox.json(&["status", "app"]), started);
     sandbox.error(&["start", "app"], "already_running");

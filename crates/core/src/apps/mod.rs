@@ -154,6 +154,9 @@ pub struct AppOverview {
     #[serde(flatten)]
     pub status: AppStatus,
     pub registered: bool,
+    /// 設定されているグループ。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     /// 待ち受け中のTCPポート。調べられなければ `None`。
     pub ports: Option<Vec<u16>>,
     /// 設定されている予定TCPポート。
@@ -614,6 +617,7 @@ impl Manager {
                 config_error,
                 status,
                 registered,
+                group: None,
             }
         };
         let mut apps: Vec<AppOverview> = summaries
@@ -627,14 +631,17 @@ impl Manager {
                 if status.state != AppState::Running {
                     status.name = summary.name.unwrap_or(summary.id);
                 }
-                entry(
-                    status,
-                    summary.working_directory,
-                    summary.git.as_ref(),
-                    summary.ports,
-                    summary.error,
-                    true,
-                )
+                AppOverview {
+                    group: summary.group,
+                    ..entry(
+                        status,
+                        summary.working_directory,
+                        summary.git.as_ref(),
+                        summary.ports,
+                        summary.error,
+                        true,
+                    )
+                }
             })
             .collect();
         for (id, record) in &inner.records {

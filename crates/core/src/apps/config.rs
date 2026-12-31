@@ -13,11 +13,16 @@ use serde_json::Value;
 use super::{AppError, readiness::HealthCheck, restart::AutoRestart, secret};
 use crate::{git::GitConfig, paths::HOME_ENV, pipe::PIPE_ENV};
 
+const MAX_GROUP_CHARS: usize = 40;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppConfig {
     pub id: String,
     pub name: Option<String>,
+    /// 一覧でまとめて表示し、一括で操作するためのグループ。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub log_retention_days: Option<u32>,
     /// JDKまたはJREのフォルダ。省略時は `JAVA_HOME`、PATHの順に探す。
     pub(super) jdk: Option<PathBuf>,
@@ -82,6 +87,15 @@ impl AppConfig {
             return Err(invalid(
                 "logRetentionDaysは1〜365の整数にしてください".to_owned(),
             ));
+        }
+        if self
+            .group
+            .as_deref()
+            .is_some_and(|name| !is_valid_group(name))
+        {
+            return Err(invalid(format!(
+                "groupは1〜{MAX_GROUP_CHARS}文字にし、前後の空白と制御文字を除いてください"
+            )));
         }
         if let Some(check) = &self.health_check {
             check.validate().map_err(invalid)?;
@@ -171,6 +185,7 @@ impl AppConfig {
 pub struct Summary {
     pub id: String,
     pub name: Option<String>,
+    pub group: Option<String>,
     pub working_directory: Option<String>,
     pub ports: Vec<u16>,
     pub git: Option<GitConfig>,
@@ -215,6 +230,7 @@ pub fn summaries(file: &Path) -> Result<(Vec<Summary>, Option<String>), AppError
         };
         result.push(Summary {
             name: text("name"),
+            group: text("group").filter(|name| is_valid_group(name)),
             working_directory: text("workingDirectory"),
             ports,
             git,
@@ -307,6 +323,12 @@ pub fn is_valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
 }
 
+fn is_valid_group(name: &str) -> bool {
+    (1..=MAX_GROUP_CHARS).contains(&name.chars().count())
+        && name.trim() == name
+        && !name.contains(char::is_control)
+}
+
 fn find_java() -> Option<PathBuf> {
     let home = env::var_os("JAVA_HOME").map(|home| PathBuf::from(home).join("bin"));
     let path = env::var_os("PATH").unwrap_or_default();
@@ -369,6 +391,25 @@ mod tests {
         ] {
             let error = config(value.clone()).command().unwrap_err();
             assert_eq!(error.code, "config_invalid", "{value}");
+        }
+    }
+
+    #[test]
+    fn validates_group_names() {
+        let jdk = jdk();
+        let command = |group: &str| {
+            let app = json!({ "id": "a", "jdk": jdk, "jar": "app.jar",
+                "workingDirectory": jdk, "group": group });
+            config(app).command()
+        };
+        let longest = "あ".repeat(40);
+        for name in ["backend", "API 本番", &longest] {
+            assert!(command(name).is_ok(), "{name}");
+        }
+        for name in ["", " ", " api", "api ", "a\nb", &"あ".repeat(41)] {
+            let error = command(name).unwrap_err();
+            assert_eq!(error.code, "config_invalid", "{name:?}");
+            assert!(error.message.contains("group"), "{}", error.message);
         }
     }
 
