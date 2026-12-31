@@ -105,6 +105,7 @@ beforeEach(() => {
   vi.mocked(invoke).mockReset().mockImplementation(async (command, args) => {
     const handler = handlers[command];
     if (handler) return handler(args as Record<string, unknown>);
+    if (command === "installed_jdks") return [];
     if (command === "connect_backend") daemon = true;
     if (!daemon) throw notRunning;
     return command === "overview" ? data : {};
@@ -1015,6 +1016,61 @@ test("ログのフォルダを開き、開けなければ理由を示す", async
   };
   await click(button(dialog, "フォルダを開く"));
   expect(within(dialog).getByText("ログのフォルダは、まだ作られていません")).toBeTruthy();
+});
+
+test("見つかったJDKから選べ、パスを直接書くこともできる", async () => {
+  handlers.installed_jdks = () => [
+    { path: "C:\\Java\\jdk-23", version: "23.0.1", jre: false, javaHome: false },
+    { path: "C:\\Java\\jdk-21", version: "21.0.5", jre: false, javaHome: true },
+    { path: "C:\\Java\\old", version: null, jre: true, javaHome: false },
+  ];
+  // 保存済みのパスは、書き方が違っても同じ候補として選ぶ。
+  handlers.app_settings = () => ({
+    revision: "known", config: { ...formData, jdk: "c:/java/JDK-21/" }, protectedEnv: [], configError: null,
+  });
+  handlers.save_app_settings = () => ({ saved: true, warnings: [] });
+  await open();
+  await click(button(row("apiアプリ"), "設定"));
+  const dialog = screen.getByRole("dialog");
+  const select = within(dialog).getByLabelText<HTMLSelectElement>("JDK");
+  const folder = within(dialog).getByLabelText<HTMLInputElement>("JDKのフォルダ");
+  const shown = () => select.selectedOptions[0].textContent;
+  expect([...select.options].map((option) => option.textContent)).toEqual([
+    "自動（JAVA_HOME または PATH）",
+    "JDK 23.0.1 — C:\\Java\\jdk-23",
+    "JDK 21.0.5 — C:\\Java\\jdk-21（JAVA_HOME）",
+    "JRE（版不明） — C:\\Java\\old",
+    "一覧にないフォルダ（下の欄で指定）",
+  ]);
+  expect(shown()).toContain("21.0.5");
+  expect(folder.value).toBe("c:/java/JDK-21/");
+
+  fireEvent.change(select, { target: { value: "" } });
+  expect(folder.value).toBe("");
+  fireEvent.change(select, { target: { value: "?" } });
+  expect(shown()).toContain("一覧にない");
+  expect(document.activeElement).toBe(folder);
+  fireEvent.change(folder, { target: { value: "D:\\custom" } });
+  expect(shown()).toContain("一覧にない");
+  fireEvent.change(select, { target: { value: "C:\\Java\\jdk-23" } });
+  expect(folder.value).toBe("C:\\Java\\jdk-23");
+  await click(button(dialog, "保存"));
+  expect(calls("save_app_settings")[0][1]).toMatchObject({ draft: { config: { jdk: "C:\\Java\\jdk-23" } } });
+});
+
+test("JDKを探せなくても、パスを書いて保存できる", async () => {
+  handlers.installed_jdks = () => {
+    throw { code: "jdk_search", message: "失敗" };
+  };
+  handlers.app_settings = () => ({ revision: "known", config: formData, protectedEnv: [], configError: null });
+  handlers.save_app_settings = () => ({ saved: true, warnings: [] });
+  await open();
+  await click(button(row("apiアプリ"), "設定"));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).queryByRole("alert")).toBeNull();
+  fireEvent.change(within(dialog).getByLabelText("JDKのフォルダ"), { target: { value: "D:\\jdk" } });
+  await click(button(dialog, "保存"));
+  expect(calls("save_app_settings")[0][1]).toMatchObject({ draft: { config: { jdk: "D:\\jdk" } } });
 });
 
 test("MCPの接続設定を選んでコピーする", async () => {

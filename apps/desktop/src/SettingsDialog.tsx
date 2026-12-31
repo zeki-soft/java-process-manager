@@ -6,6 +6,7 @@ import {
 import { type RestartForm, toAutoRestart, toRestartForm } from "./autoRestart";
 import { type BuildForm, toBuild, toBuildForm } from "./build";
 import { type HealthForm, toHealthCheck, toHealthForm } from "./healthCheck";
+import { JdkField } from "./JdkField";
 
 type EnvRow = { key: number; name: string; value: string; protected: boolean; originalName?: string };
 
@@ -266,7 +267,7 @@ export function SettingsDialog({ app, groups, onClose, onSaved }: Props) {
             <label>グループ<input value={form.group ?? ""} list="app-groups" maxLength={40} placeholder="なし"
               onChange={(e) => change({ group: e.target.value })} /></label>
             <datalist id="app-groups">{groups.map((group) => <option key={group} value={group} />)}</datalist>
-            <PathField label="JDKのフォルダ" value={form.jdk ?? ""} placeholder="JAVA_HOME または PATH" onChange={(jdk) => change({ jdk })} browse={() => void choose("jdk")} />
+            <JdkField value={form.jdk ?? ""} onChange={(jdk) => change({ jdk })} browse={() => void choose("jdk")} />
             <PathField label="作業フォルダ" value={form.workingDirectory} required onChange={(workingDirectory) => change({ workingDirectory })} browse={() => void choose("workingDirectory")} />
             <label>起動方法<select value={mode} onChange={(e) => { touch(); setMode(e.target.value === "jar" ? "jar" : "class"); }}>
               <option value="jar">jarファイル</option>

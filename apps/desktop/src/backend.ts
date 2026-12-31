@@ -173,6 +173,12 @@ export type SettingsChange = {
   acceptPortWarnings: boolean;
 };
 
+export type InstalledJdk = {
+  path: string;
+  version: string | null;
+  jre: boolean;
+  javaHome: boolean;
+};
 export type SettingsPath = "jdk" | "jar" | "workingDirectory" | "worktreePath" | "buildDirectory";
 
 export type LogStream = "stdout" | "stderr";
@@ -224,6 +230,7 @@ export const saveAppSettings = (draft: SettingsChange) =>
   invoke<{ saved: boolean; warnings: string[] }>("save_app_settings", { draft });
 export const deleteAppSettings = (id: string, revision: string) =>
   invoke<{ deleted: boolean }>("delete_app_settings", { id, revision });
+export const installedJdks = () => invoke<InstalledJdk[]>("installed_jdks");
 export const pickAppPath = (field: SettingsPath) => invoke<string | null>("pick_app_path", { field });
 export const logRuns = (id: string) => invoke<LogRun[]>("log_runs", { id });
 export const logPage = (id: string, run: string, stream: LogStream, part: number | null, end: number | null, filter: LogFilter) =>
