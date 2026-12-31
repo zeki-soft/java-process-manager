@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import type { LogLine } from "./backend";
 
 export type AnsiStyle = {
   color?: string;
@@ -21,14 +22,11 @@ export type StyledSpan = {
 export type ParsedLogLine = {
   lineNumber: number;
   plainText: string;
-  hasMatch: boolean;
   spans: StyledSpan[];
 };
 
 export type FormattedLog = {
   lines: ParsedLogLine[];
-  totalLines: number;
-  matchedLines: number;
   totalMatches: number;
 };
 
@@ -56,11 +54,13 @@ const ANSI_BRIGHT = [
 
 // OSC / CSI / 2-byte ESC シーケンスにマッチする正規表現。
 // SGR は ESC [ <params> m の形式で、それ以外の制御シーケンスは除去する。
+// 一致箇所の位置がずれないよう、Rust側の `logs/search.rs` と同じ規則にする。
 const ANSI_TOKEN_RE =
   // eslint-disable-next-line no-control-regex
   /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[([0-9;?]*)([A-Za-z])|[@-Z\\-_])/g;
 
-const LEVEL_TOKEN_RE = /\b(FATAL|ERROR|SEVERE|WARNING|WARN|INFO|DEBUG|TRACE)\b/g;
+// 日本語のWindowsでは、Java標準のロガーが行頭に「重大: 」のように書く。
+const LEVEL_TOKEN_RE = /\b(?:FATAL|ERROR|SEVERE|WARNING|WARN|INFO|DEBUG|TRACE)\b|^(?:重大|警告|情報)(?=: )/g;
 
 function color256(code: number): string | undefined {
   if (!Number.isInteger(code) || code < 0 || code > 255) return undefined;
@@ -180,11 +180,14 @@ function levelToneFor(token: string): LevelTone {
     case "FATAL":
     case "ERROR":
     case "SEVERE":
+    case "重大":
       return "error";
     case "WARN":
     case "WARNING":
+    case "警告":
       return "warn";
     case "INFO":
+    case "情報":
       return "info";
     default:
       return "debug";
@@ -266,20 +269,6 @@ function highlightLogLevels(plainText: string, existing: RawSpan[]): RawSpan[] {
   return result;
 }
 
-function findMatches(plainText: string, needleLower: string): Array<[number, number]> {
-  if (!needleLower) return [];
-  const lower = plainText.toLowerCase();
-  const ranges: Array<[number, number]> = [];
-  let pos = 0;
-  while (pos <= lower.length - needleLower.length) {
-    const idx = lower.indexOf(needleLower, pos);
-    if (idx === -1) break;
-    ranges.push([idx, idx + needleLower.length]);
-    pos = idx + needleLower.length;
-  }
-  return ranges;
-}
-
 function overlayMatches(
   spans: RawSpan[],
   ranges: Array<[number, number]>,
@@ -345,46 +334,21 @@ function overlayMatches(
 }
 
 /**
- * ログテキストを ANSI カラー・ログレベル色分け・検索ハイライト付きで構造化する。
- * 検索は ANSI コード除去後の可視テキストに対して大文字小文字を区別せず行う。
+ * ログの行を、ANSIカラー・ログレベルの色分け・一致箇所の強調付きで構造化する。
+ * 一致箇所は、ANSIコードを除いた文字列での位置で受け取る。
  */
-export function formatLogText(text: string, query: string): FormattedLog {
-  const normalized = text.replace(/\r\n/g, "\n");
-  const rawLines = normalized.split("\n");
-  // 末尾の空行（改行終端）は表示上の無駄な空行にならないよう1つだけ落とす。
-  if (rawLines.length > 1 && rawLines[rawLines.length - 1] === "") {
-    rawLines.pop();
-  }
-
-  const needle = query.trim().toLowerCase();
+export function formatLogLines(source: LogLine[]): FormattedLog {
   let style: AnsiStyle = {};
   let totalMatches = 0;
-  let matchedLines = 0;
-  const lines: ParsedLogLine[] = [];
-
-  for (let i = 0; i < rawLines.length; i++) {
-    const parsed = parseLineAnsi(rawLines[i], style);
+  const lines = source.map(({ text, matches }, index): ParsedLogLine => {
+    const parsed = parseLineAnsi(text, style);
     style = parsed.nextStyle;
     const colored = parsed.hasAnsiColor
       ? parsed.spans
       : highlightLogLevels(parsed.plainText, parsed.spans);
-    const ranges = findMatches(parsed.plainText, needle);
-    const hasMatch = ranges.length > 0;
-    if (hasMatch) matchedLines++;
-    const spans = overlayMatches(colored, ranges, totalMatches);
-    totalMatches += ranges.length;
-    lines.push({
-      lineNumber: i + 1,
-      plainText: parsed.plainText,
-      hasMatch,
-      spans,
-    });
-  }
-
-  return {
-    lines,
-    totalLines: rawLines.length,
-    matchedLines,
-    totalMatches,
-  };
+    const spans = overlayMatches(colored, matches, totalMatches);
+    totalMatches += matches.length;
+    return { lineNumber: index + 1, plainText: parsed.plainText, spans };
+  });
+  return { lines, totalMatches };
 }

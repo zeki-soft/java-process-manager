@@ -1,6 +1,7 @@
 //! Javaのコンソール出力。収集プロセスは常駐プロセスと独立して動く。
 
 mod capture;
+mod search;
 
 use std::{
     fs::{self, File},
@@ -21,6 +22,7 @@ use crate::{apps::is_valid_id, paths::Paths};
 
 pub use capture::{COLLECT_ARG, collect};
 pub(crate) use capture::{DEFAULT_DAYS, launch_collector, prune};
+pub use search::{Filter, Found, Line, search};
 
 const LEGACY: &str = "legacy";
 /// 起動ではなく、最新のビルドの出力。
@@ -93,11 +95,25 @@ struct Segment {
 #[serde(rename_all = "camelCase")]
 pub struct Page {
     segments: Vec<Segment>,
+    /// 画面には、`FilteredPage` の `lines` で渡す。
+    #[serde(skip)]
     text: String,
     start: u64,
     end: u64,
     size: u64,
     warning: Option<String>,
+}
+
+/// 条件に合う行だけを選んだページ。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilteredPage {
+    #[serde(flatten)]
+    page: Page,
+    lines: Vec<Line>,
+    /// 選ぶ前の行数。
+    total_lines: usize,
+    pattern_error: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -358,8 +374,47 @@ fn run_warning(folder: &Path) -> Option<String> {
         })
 }
 
+/// エクスプローラーで開くフォルダ。起動を選んでいなければ、アプリのログ全体の置き場所。
+pub fn folder(paths: &Paths, id: &str, run: Option<&str>) -> io::Result<PathBuf> {
+    if !is_valid_id(id) {
+        return Err(invalid_id());
+    }
+    let folder = match run {
+        Some(BUILD) => paths.logs_dir().join("builds"),
+        Some(LEGACY) => paths.logs_dir(),
+        Some(run) => return run_dir(paths, id, run),
+        None => app_dir(paths, id).unwrap_or_else(|_| paths.logs_dir()),
+    };
+    ordinary(&folder, true).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => {
+            io::Error::new(error.kind(), "ログのフォルダは、まだ作られていません")
+        }
+        _ => error,
+    })?;
+    Ok(folder)
+}
+
+pub fn filtered_page(
+    paths: &Paths,
+    id: &str,
+    run: &str,
+    stream: Stream,
+    part: Option<u32>,
+    end: Option<u64>,
+    filter: &Filter,
+) -> io::Result<FilteredPage> {
+    let page = page(paths, id, run, stream, part, end)?;
+    let (lines, total_lines, pattern_error) = search::select(&page.text, filter);
+    Ok(FilteredPage {
+        page,
+        lines,
+        total_lines,
+        pattern_error,
+    })
+}
+
 /// ファイル名や絶対パスはフロントエンドから受け取らない。
-pub fn page(
+fn page(
     paths: &Paths,
     id: &str,
     run: &str,
@@ -471,6 +526,11 @@ fn decode(data: &[u8], may_start_mid_char: bool) -> String {
         }
         _ => {}
     }
+    ansi(data)
+}
+
+/// UTF-8ではない出力を、Windowsの既定の文字コードとして読む。
+fn ansi(data: &[u8]) -> String {
     let mut wide = vec![0; data.len()];
     // SAFETY: 読み取りサイズは上限付き。入力と変換先は呼び出し中有効。
     let length = unsafe {
@@ -556,5 +616,31 @@ mod tests {
         );
         assert!(runs(&paths, "../app").is_err());
         assert!(page(&paths, "app", "../app", Stream::Stdout, None, None).is_err());
+
+        let filter = Filter {
+            query: "末".to_owned(),
+            matches_only: true,
+            ..Default::default()
+        };
+        let filtered = filtered_page(&paths, "app", run, Stream::Stdout, None, None, &filter);
+        let filtered = serde_json::to_value(filtered.unwrap()).unwrap();
+        assert_eq!(
+            filtered["lines"],
+            serde_json::json!([{ "text": "末尾", "matches": [[0, 1]] }])
+        );
+        assert_eq!(filtered["start"], latest.start);
+        assert!(filtered["totalLines"].as_u64().unwrap() > 1000);
+        assert_eq!(filtered.get("text"), None);
+
+        assert_eq!(folder(&paths, "app", Some(run)).unwrap(), dir);
+        assert_eq!(folder(&paths, "app", None).unwrap(), dir.parent().unwrap());
+        assert_eq!(folder(&paths, "new", None).unwrap(), paths.logs_dir());
+        assert_eq!(
+            folder(&paths, "app", Some(LEGACY)).unwrap(),
+            paths.logs_dir()
+        );
+        assert!(folder(&paths, "app", Some(BUILD)).is_err());
+        assert!(folder(&paths, "app", Some("..")).is_err());
+        assert!(folder(&paths, "..", None).is_err());
     }
 }

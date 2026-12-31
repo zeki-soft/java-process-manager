@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
-import type { AppOverview, AppSettings, JavaProcess, Overview } from "./backend";
+import type { AppOverview, AppSettings, JavaProcess, LogFilter, Overview } from "./backend";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -48,6 +48,24 @@ const formData: AppSettings = {
   id: "api", name: "apiアプリ", workingDirectory: "C:\\work\\api", jdk: null,
   jar: "api.jar", classpath: [], mainClass: null, jvmOptions: [], args: [], env: {}, logRetentionDays: null,
 };
+
+/** ログの応答。判定はRust側で確かめるので、ここでは部分一致とレベル名だけを見る。 */
+const logLines = (text: string, filter: LogFilter) => {
+  const all = text.split("\n");
+  const query = filter.query.toLowerCase();
+  const lines = all
+    .filter((line) => !filter.minLevel || line.includes("ERROR"))
+    .map((line) => {
+      // eslint-disable-next-line no-control-regex
+      const at = query ? line.replace(/\x1b\[[0-9;]*m/g, "").toLowerCase().indexOf(query) : -1;
+      return { text: line, matches: at < 0 ? [] : [[at, at + query.length]] };
+    })
+    .filter((line) => !filter.matchesOnly || line.matches.length > 0);
+  return { lines, totalLines: text === "" ? 0 : all.length, patternError: null as string | null, warning: null };
+};
+const logResponse = (text: string, args: Record<string, unknown>, start = 0) => ({
+  ...logLines(text, args.filter as LogFilter), segments: [], start, end: start + 20, size: start + 20,
+});
 
 let daemon: boolean;
 let data: Overview;
@@ -536,7 +554,7 @@ test("ビルドの失敗の理由から、ビルドのログを開ける", async
     throw { code: "build_failed", message: "アプリ「api」のビルドに失敗しました（終了コード 1）" };
   };
   handlers.log_runs = () => [{ id: "latest", startedAt: "2026-12-28T03:00:00Z" }, { id: "build", startedAt: null }];
-  handlers.log_page = ({ run }) => ({ text: `${run}の出力`, start: 0, end: 10, size: 10, segments: [], warning: null });
+  handlers.log_page = (args) => logResponse(`${args.run}の出力`, args);
   await open();
   // jarがまだないだけなら、誤りとして扱わず、ビルドを勧める。
   const api = row("apiアプリ");
@@ -794,14 +812,7 @@ test("MCP等で設定された任意のプロセス表示名を一覧と確認�
 test("管理画面内のログプレビュー画面を開閉・行選択連動・出力切替・詳細ログ移行できる", async () => {
   let tick = 0;
   handlers.log_runs = ({ id }) => [{ id: `run-${id}`, startedAt: "2026-12-29T00:00:00Z" }];
-  handlers.log_page = ({ id, stream }) => ({
-    segments: [{ part: null, bytes: 32 }],
-    text: `${id}:${stream}:line-${++tick}\n`,
-    start: 0,
-    end: 32,
-    size: 32,
-    warning: null,
-  });
+  handlers.log_page = (args) => logResponse(`${args.id}:${args.stream}:line-${++tick}`, args);
 
   await open();
   // 初期状態では閉じており、ログ取得は行わない。
@@ -879,18 +890,14 @@ test("更新適用に失敗した場合はエラーを表示する", async () =>
 
 test("ログプレビューと詳細ログでANSIカラー・ログレベル色分け・検索絞り込みができる", async () => {
   handlers.log_runs = () => [{ id: "run-1", startedAt: "2026-12-29T00:00:00Z" }];
-  handlers.log_page = () => ({
-    segments: [{ part: null, bytes: 120 }],
-    text: [
+  handlers.search_log = handlers.log_page = (args) => logResponse(
+    [
       "\x1b[32mStarted\x1b[0m OrderService on 8080",
       "2026-12-29 ERROR Failed to connect OrderService",
       "2026-12-29 WARN  Retry scheduled",
     ].join("\n"),
-    start: 0,
-    end: 120,
-    size: 120,
-    warning: null,
-  });
+    args,
+  );
 
   await open();
   await click(screen.getByRole("button", { name: "ログプレビュー" }));
@@ -901,6 +908,7 @@ test("ログプレビューと詳細ログでANSIカラー・ログレベル色�
 
   const searchInput = within(preview).getByRole("searchbox", { name: "ログを検索" });
   fireEvent.change(searchInput, { target: { value: "orderservice" } });
+  await advance(200);
   expect(within(preview).getByText("1 / 2 件")).toBeTruthy();
   await click(within(preview).getByRole("button", { name: "次の候補" }));
   expect(within(preview).getByText("2 / 2 件")).toBeTruthy();
@@ -914,7 +922,99 @@ test("ログプレビューと詳細ログでANSIカラー・ログレベル色�
   const dialog = screen.getByRole("dialog", { name: "apiアプリのコンソールログ" });
   const dialogSearch = within(dialog).getByRole("searchbox", { name: "ログを検索" });
   fireEvent.change(dialogSearch, { target: { value: "Retry" } });
+  await advance(200);
   expect(within(dialog).getByText("1 / 1 件")).toBeTruthy();
+});
+
+test("詳細ログ画面では、起動のログ全体から絞り込む", async () => {
+  handlers.log_runs = () => [{ id: "run-1", startedAt: "2026-12-29T00:00:00Z" }];
+  handlers.log_page = (args) => logResponse("INFO 最新のページ", args, 20);
+  let revision = "1";
+  handlers.search_log = (args) => (args.known === revision ? null : {
+    ...logLines("ERROR 古い失敗\nINFO 途中\nERROR 新しい失敗", args.filter as LogFilter), matchedLines: revision === "1" ? 2 : 1500, revision,
+  });
+  handlers.save_log_text = () => true;
+  await open();
+  await click(button(row("apiアプリ"), "ログ"));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByText(/最新のページ/)).toBeTruthy();
+  expect(button(dialog, "このファイルの前のページ").disabled).toBe(false);
+
+  await click(button(dialog, "ERROR"));
+  expect(within(dialog).getByText(/古い失敗/)).toBeTruthy();
+  expect(within(dialog).queryByText(/最新のページ/)).toBeNull();
+  expect(within(dialog).getByText("この起動のログ全体から、条件に合う2行を表示しています")).toBeTruthy();
+  expect(button(dialog, "このファイルの前のページ").disabled).toBe(true);
+  expect(calls("search_log")[0][1]).toEqual({
+    id: "api", run: "run-1", stream: "stdout", known: null,
+    filter: { query: "", caseSensitive: false, regex: false, matchesOnly: false, minLevel: "error" },
+  });
+  // 増えていなければ、前の結果を残す。
+  await advance(1000);
+  expect(calls("search_log")[1][1]).toMatchObject({ known: "1" });
+  expect(within(dialog).getByText(/古い失敗/)).toBeTruthy();
+  revision = "2";
+  await advance(1000);
+  expect(within(dialog).getByText("この起動のログ全体で条件に合う1,500行のうち、新しい2行を表示しています")).toBeTruthy();
+  await click(button(dialog, "表示を保存…"));
+  expect(calls("save_log_text")[0][1]).toEqual({ text: "ERROR 古い失敗\nERROR 新しい失敗" });
+
+  await click(button(dialog, "すべて"));
+  expect(within(dialog).getByText(/最新のページ/)).toBeTruthy();
+  expect(calls("search_log")).toHaveLength(3);
+});
+
+test("検索の種類を切り替え、正規表現の誤りを示してもログは残す", async () => {
+  handlers.log_runs = () => [{ id: "run-1", startedAt: "2026-12-29T00:00:00Z" }];
+  handlers.log_page = (args) => {
+    const { query, regex } = args.filter as LogFilter;
+    const broken = regex && query === "(a";
+    return {
+      ...logResponse("INFO (a) 起動", args),
+      patternError: broken ? "正規表現が正しくありません: unclosed group" : null,
+    };
+  };
+  await open();
+  await click(screen.getByRole("button", { name: "ログプレビュー" }));
+  const preview = screen.getByRole("region", { name: "ログプレビュー" });
+  fireEvent.change(within(preview).getByRole("searchbox"), { target: { value: "(a" } });
+  // 入力が落ち着くまで調べない。
+  const before = calls("log_page").length;
+  await advance(100);
+  expect(calls("log_page")).toHaveLength(before);
+  await advance(100);
+  expect(within(preview).getByText("1 / 1 件")).toBeTruthy();
+  await click(button(preview, "大文字と小文字を区別"));
+  await click(button(preview, "正規表現"));
+  expect(calls("log_page").at(-1)?.[1]).toMatchObject({ filter: { query: "(a", caseSensitive: true, regex: true } });
+  expect(within(preview).getByRole("alert").textContent).toContain("unclosed group");
+  expect(preview.querySelector(".dock-console")?.textContent).toContain("起動");
+  expect(within(preview).queryByText(/最新の64KBだけ/)).toBeNull();
+  await click(button(preview, "ERROR"));
+  expect(within(preview).getByText(/最新の64KBだけを絞り込んでいます/)).toBeTruthy();
+  expect(within(preview).getByText("条件に合う行はありません。")).toBeTruthy();
+});
+
+test("ログのフォルダを開き、開けなければ理由を示す", async () => {
+  handlers.log_runs = () => [{ id: "latest", startedAt: "2026-12-28T03:00:00Z" }, { id: "older", startedAt: "2026-12-27T03:00:00Z" }];
+  handlers.log_page = (args) => logResponse("出力", args);
+  await open();
+  await click(screen.getByRole("button", { name: "ログプレビュー" }));
+  const preview = screen.getByRole("region", { name: "ログプレビュー" });
+  await click(button(preview, "フォルダを開く"));
+  await click(button(preview, "詳細ログ…"));
+  const dialog = screen.getByRole("dialog");
+  fireEvent.change(within(dialog).getByLabelText("起動履歴"), { target: { value: "older" } });
+  await click(button(dialog, "フォルダを開く"));
+  expect(calls("open_log_folder").map(([, args]) => args)).toEqual([
+    { id: "api", run: "latest" },
+    { id: "api", run: "older" },
+  ]);
+  handlers.open_log_folder = () => {
+    throw { code: "log_io", message: "ログのフォルダは、まだ作られていません" };
+  };
+  await click(button(dialog, "フォルダを開く"));
+  expect(within(dialog).getByText("ログのフォルダは、まだ作られていません")).toBeTruthy();
 });
 
 test("トレイで失敗した停止の理由を表示し、画面から強制終了できる", async () => {
@@ -955,7 +1055,7 @@ test("ログを追尾し、出力種別と起動履歴を切り替えて表示�
     { id: "latest", startedAt: "2026-12-28T03:00:00Z" },
     { id: "older", startedAt: "2026-12-27T03:00:00Z" },
   ];
-  handlers.log_page = ({ run, stream }) => ({ text: `${run} ${stream}`, start: 20, end: 40, size: 40, segments: [], warning: null });
+  handlers.log_page = (args) => logResponse(`${args.run} ${args.stream}`, args, 20);
   handlers.save_log_text = () => true;
   await open();
   await click(button(row("apiアプリ"), "ログ"));

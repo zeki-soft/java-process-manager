@@ -223,6 +223,8 @@ fn main() {
             stop_external,
             log_commands::log_runs,
             log_commands::log_page,
+            log_commands::search_log,
+            log_commands::open_log_folder,
             log_commands::save_log_text,
             settings_commands::app_settings,
             settings_commands::save_app_settings,
