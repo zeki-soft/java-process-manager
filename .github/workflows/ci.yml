@@ -122,6 +122,7 @@ jobs:
           name: windows-nsis-installer
           path: target/release/bundle/nsis/*-setup.exe
           retention-days: 7
+          if-no-files-found: error
 
       # 使い捨ての鍵で、リリースと同じ手順を公開の直前まで行う。
       - name: Rehearse the signed release build
@@ -142,4 +143,3 @@ jobs:
           node scripts/generate-latest-json.mjs --installer $installer.FullName --signature "$($installer.FullName).sig" `
             --repo "$env:GITHUB_REPOSITORY" --tag "v$version" --out (Join-Path $env:RUNNER_TEMP "latest.json")
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if-no-files-found: error
