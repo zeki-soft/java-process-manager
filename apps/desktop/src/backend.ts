@@ -28,6 +28,15 @@ export function gitLabel(git: GitInfo): string {
   return `${git.repository} @ ${head}`;
 }
 
+export type AutoRestartStatus = {
+  attempt: number;
+  maxRetries: number;
+  /** 次に起動する時刻。待っている間だけ入る。 */
+  nextRetryAt: string | null;
+  exhausted: boolean;
+  lastError?: string;
+};
+
 export type AppOverview = {
   id: string;
   name: string;
@@ -41,6 +50,8 @@ export type AppOverview = {
   exitCode: number | null;
   exitedAt: string | null;
   stopReason: "requested" | "forced" | "exited" | "unknown" | null;
+  /** 自動再起動の進み具合。関わっていなければない。 */
+  autoRestart?: AutoRestartStatus;
   workingDirectory: string | null;
   git?: GitInfo | null;
   orphanedWorktree?: boolean;
@@ -88,6 +99,8 @@ export type HealthCheck =
   | { type: "http"; url: string; expectedStatus: number; timeoutSeconds: number }
   | { type: "tcp"; port: number; timeoutSeconds: number };
 
+export type AutoRestart = { maxRetries: number; delaySeconds: number };
+
 export type AppSettings = {
   id: string;
   name: string | null;
@@ -103,6 +116,7 @@ export type AppSettings = {
   ports?: number[];
   git?: GitConfig | null;
   healthCheck?: HealthCheck | null;
+  autoRestart?: AutoRestart | null;
 };
 
 export type SettingsView = {

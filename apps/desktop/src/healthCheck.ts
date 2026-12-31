@@ -35,7 +35,7 @@ export function toHealthCheck(form: HealthForm): HealthCheck | null {
   };
 }
 
-function integer(text: string, min: number, max: number, label: string): number {
+export function integer(text: string, min: number, max: number, label: string): number {
   const value = Number(text);
   if (!/^\d+$/.test(text.trim()) || value < min || value > max) {
     throw new Error(`「${label}」には、${min}〜${max}の整数を指定してください。`);

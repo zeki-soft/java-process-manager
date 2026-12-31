@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from "react";
 import { type AppOverview, type BackendError, gitLabel, restartApp, startApp, stopApp, toBackendError } from "./backend";
-import { appState, formatExitCode, formatPorts, formatTime } from "./format";
+import { appState, formatExitCode, formatPorts, formatTime, restartNote } from "./format";
 
 const FILTERS = [
   ["all", "すべて"],
@@ -165,6 +165,14 @@ function AppRow({ app, selected, pending, failure, disabled, onSelect, showLogs,
     );
   }
   if (app.configError) details.push(<p key="config">{app.configError}</p>);
+  if (app.autoRestart?.lastError) {
+    details.push(
+      <div key="restart">
+        <p>前回の自動再起動では起動できませんでした。</p>
+        <pre>{app.autoRestart.lastError}</pre>
+      </div>,
+    );
+  }
   if (app.portWarnings && app.portWarnings.length > 0 && !isPortConflict) {
     details.push(
       <ul key="ports" className="warning">
@@ -259,14 +267,25 @@ function AppRow({ app, selected, pending, failure, disabled, onSelect, showLogs,
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={locked || app.configError !== null}
-              onClick={() => run("起動中…", "start", () => startApp(app.id))}
-            >
-              起動
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={locked || app.configError !== null}
+                onClick={() => run("起動中…", "start", () => startApp(app.id))}
+              >
+                起動
+              </button>
+              {app.autoRestart?.nextRetryAt && (
+                <button
+                  type="button"
+                  disabled={locked}
+                  onClick={() => run("取りやめ中…", "stop", () => stopApp(app.id, false))}
+                >
+                  再起動をやめる
+                </button>
+              )}
+            </>
           )}
         </td>
       </tr>
@@ -283,10 +302,12 @@ function State({ app, pending }: { app: AppOverview; pending: string | undefined
   if (pending) return <span className="state busy">{pending}</span>;
   if (app.configError && app.state === "stopped") return <span className="state failed">設定エラー</span>;
   const { kind, label, note } = appState(app);
+  const restart = restartNote(app);
   return (
     <>
       <span className={`state ${kind}`}>{label}</span>
       {note && <small>{note}</small>}
+      {restart && <small>{restart}</small>}
       {app.state === "failed" && (
         <small>
           終了コード {formatExitCode(app.exitCode)}・{formatTime(app.exitedAt)}

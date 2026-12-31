@@ -239,6 +239,65 @@ test("起動完了の確認方法を設定し、誤りがあれば保存しな�
   expect(saved()).toEqual({ type: "tcp", port: 8081, timeoutSeconds: 30 });
 });
 
+test("自動再起動の予定と結果を示し、待っている間は取りやめられる", async () => {
+  const restart = { attempt: 1, maxRetries: 3, nextRetryAt: null, exhausted: false };
+  const failed: Partial<AppOverview> = { state: "failed", exitCode: 7, stopReason: "exited", exitedAt: "2026-12-28T01:00:00Z" };
+  data = { ...data, apps: [
+    app("wait", { ...failed, autoRestart: { ...restart, nextRetryAt: "2026-12-28T03:00:04Z", lastError: "ポートの重複" } }),
+    app("dead", { ...failed, autoRestart: { ...restart, attempt: 3, exhausted: true } }),
+    app("back", { ...running, autoRestart: { ...restart, attempt: 2 } }),
+  ] };
+  await open();
+  const wait = row("waitアプリ");
+  expect(within(wait).getByText("再起動待ち")).toBeTruthy();
+  expect(within(wait).getByText("1/3回目")).toBeTruthy();
+  expect(within(wait).getByText(/ポートの重複/)).toBeTruthy();
+  expect(button(wait, "起動").disabled).toBe(false);
+  const dead = row("deadアプリ");
+  expect(within(dead).getByText("異常終了")).toBeTruthy();
+  expect(within(dead).getByText("自動再起動に3回失敗")).toBeTruthy();
+  expect(within(dead).queryByRole("button", { name: "再起動をやめる" })).toBeNull();
+  expect(within(row("backアプリ")).getByText("実行中")).toBeTruthy();
+  expect(within(row("backアプリ")).getByText("自動再起動 2/3回目")).toBeTruthy();
+
+  handlers.stop_app = () => { data = { ...data, apps: [app("wait", failed)] }; };
+  await click(button(wait, "再起動をやめる"));
+  expect(calls("stop_app")).toEqual([["stop_app", { id: "wait", force: false }]]);
+  expect(within(row("waitアプリ")).getByText("異常終了")).toBeTruthy();
+});
+
+test("自動再起動を設定し、誤りがあれば保存しない", async () => {
+  handlers.app_settings = () => ({ revision: "known", config: formData, protectedEnv: [], configError: null });
+  handlers.save_app_settings = () => ({ saved: true, warnings: [] });
+  const saved = () => (calls("save_app_settings").at(-1)?.[1] as { draft: { config: AppSettings } }).draft.config.autoRestart;
+  const edit = async () => {
+    await click(button(row("apiアプリ"), "設定"));
+    return screen.getByRole("dialog", { name: "apiアプリの設定" });
+  };
+  const toggle = (dialog: HTMLElement) =>
+    within(dialog).getByRole<HTMLInputElement>("checkbox", { name: "異常終了したら自動で再起動する" });
+  await open();
+  let dialog = await edit();
+  expect(toggle(dialog).checked).toBe(false);
+  await click(toggle(dialog));
+  fireEvent.change(within(dialog).getByLabelText("最大回数"), { target: { value: "21" } });
+  await click(button(dialog, "保存"));
+  expect(within(dialog).getByRole("alert").textContent).toContain("1〜20");
+  expect(calls("save_app_settings")).toHaveLength(0);
+  fireEvent.change(within(dialog).getByLabelText("最大回数"), { target: { value: "5" } });
+  await click(button(dialog, "保存"));
+  expect(saved()).toEqual({ maxRetries: 5, delaySeconds: 2 });
+
+  handlers.app_settings = () => ({
+    revision: "known", config: { ...formData, autoRestart: { maxRetries: 5, delaySeconds: 10 } }, protectedEnv: [], configError: null,
+  });
+  dialog = await edit();
+  expect(within(dialog).getByLabelText<HTMLInputElement>("最初の待ち時間（秒）").value).toBe("10");
+  await click(toggle(dialog));
+  await click(button(dialog, "保存"));
+  expect(saved()).toBeNull();
+});
+
 test("状態で絞り込む", async () => {
   await open();
   await click(screen.getByRole("button", { name: "異常終了 1" }));

@@ -9,7 +9,7 @@ use std::{
 };
 
 use java_manager_core::{
-    apps::{AppState, Overview, Readiness},
+    apps::{AppState, AutoRestartStatus, Overview, Readiness},
     client::{Client, ClientError},
     paths::Paths,
 };
@@ -79,7 +79,8 @@ impl Operation {
     fn available(self, entry: &Entry) -> bool {
         match self {
             Self::Start => entry.state != AppState::Running && !entry.config_error,
-            Self::Stop => entry.state == AppState::Running,
+            // 再起動を待っている間の停止は、予定の取りやめになる。
+            Self::Stop => entry.state == AppState::Running || entry.is_waiting(),
             Self::Restart => entry.state == AppState::Running && !entry.config_error,
         }
     }
@@ -91,11 +92,25 @@ struct Entry {
     name: String,
     state: AppState,
     readiness: Option<Readiness>,
+    auto_restart: Option<AutoRestartStatus>,
     config_error: bool,
 }
 
 impl Entry {
+    fn is_waiting(&self) -> bool {
+        self.auto_restart
+            .as_ref()
+            .is_some_and(AutoRestartStatus::is_waiting)
+    }
+
+    fn is_exhausted(&self) -> bool {
+        self.auto_restart
+            .as_ref()
+            .is_some_and(|plan| plan.exhausted)
+    }
+
     fn label(&self) -> String {
+        let waiting = self.auto_restart.as_ref().filter(|plan| plan.is_waiting());
         let state = match self.state {
             AppState::Running => match self.readiness {
                 None => "● 実行中",
@@ -105,7 +120,10 @@ impl Entry {
             },
             AppState::Stopped if self.config_error => "▲ 設定エラー",
             AppState::Stopped => "○ 停止",
-            AppState::Failed => "▲ 異常終了",
+            AppState::Failed => match waiting {
+                Some(plan) => &format!("◌ 再起動待ち {}/{}", plan.attempt, plan.max_retries),
+                None => "▲ 異常終了",
+            },
         };
         let name = self.name.replace(char::is_control, " ").replace('&', "&&");
         format!("{name}（{state}）")
@@ -221,6 +239,7 @@ async fn read_overview(
                 name: app.status.name.clone(),
                 state: app.status.state,
                 readiness: app.status.readiness,
+                auto_restart: app.status.auto_restart.clone(),
                 config_error: app.config_error.is_some() || !app.registered,
             })
             .collect()
@@ -419,18 +438,19 @@ impl Tray {
         {
             return;
         }
-        let crashed = entries.as_ref().map_or_else(Vec::new, |entries| {
-            new_crashes(&self.entries, entries)
-                .filter(|entry| !self.pending.contains(&entry.id))
-                .map(|entry| entry.name.as_str())
-                .collect()
-        });
-        if !crashed.is_empty() {
-            self.notify(
-                "Javaアプリが異常終了しました",
-                &crashed.join("、"),
-                NIIF_WARNING,
-            );
+        let (exhausted, crashed): (Vec<_>, Vec<_>) = entries
+            .iter()
+            .flat_map(|entries| new_crashes(&self.entries, entries))
+            .filter(|entry| !self.pending.contains(&entry.id))
+            .partition(|entry| entry.is_exhausted());
+        for (title, entries) in [
+            ("Javaアプリが異常終了しました", crashed),
+            ("自動再起動に失敗しました", exhausted),
+        ] {
+            if !entries.is_empty() {
+                let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
+                self.notify(title, &names.join("、"), NIIF_WARNING);
+            }
         }
         if let Some(entries) = entries {
             self.entries = entries;
@@ -495,12 +515,16 @@ impl Tray {
     }
 }
 
+/// 新しく落ちて、もう自動では再起動しないアプリ。再起動を待つ間は知らせない。
 fn new_crashes<'a>(previous: &'a [Entry], current: &'a [Entry]) -> impl Iterator<Item = &'a Entry> {
     current.iter().filter(|entry| {
         entry.state == AppState::Failed
-            && previous
-                .iter()
-                .any(|old| old.id == entry.id && old.state == AppState::Running)
+            && !entry.is_waiting()
+            && previous.iter().any(|old| {
+                old.id == entry.id
+                    && (old.state == AppState::Running
+                        || entry.is_exhausted() && !old.is_exhausted())
+            })
     })
 }
 
@@ -568,6 +592,7 @@ mod tests {
             name: id.to_owned(),
             state,
             readiness: None,
+            auto_restart: None,
             config_error: false,
         }
     }
@@ -589,6 +614,39 @@ mod tests {
 
         assert_eq!(crashed, ["api"]);
         assert_eq!(new_crashes(&current, &current).count(), 0);
+    }
+
+    #[test]
+    fn notifies_auto_restarted_apps_only_when_retries_run_out() {
+        let entry = |state, waiting: bool, exhausted: bool| Entry {
+            auto_restart: Some(AutoRestartStatus {
+                attempt: 2,
+                max_retries: 3,
+                next_retry_at: waiting.then(Default::default),
+                exhausted,
+                last_error: None,
+            }),
+            ..app("api", state)
+        };
+        let notified = |old: &Entry, new: &Entry| {
+            new_crashes(std::slice::from_ref(old), std::slice::from_ref(new)).count() == 1
+        };
+        let running = entry(AppState::Running, false, false);
+        let waiting = entry(AppState::Failed, true, false);
+        let exhausted = entry(AppState::Failed, false, true);
+        assert!(!notified(&running, &waiting));
+        assert!(notified(&running, &exhausted));
+        // 起動してすぐ落ちると、動いている間を見ないまま上限に達する。
+        assert!(notified(&waiting, &exhausted));
+        assert!(!notified(&exhausted, &exhausted));
+        // 利用者が取りやめた。
+        assert!(!notified(&waiting, &app("api", AppState::Failed)));
+
+        assert_eq!(waiting.label(), "api（◌ 再起動待ち 2/3）");
+        assert_eq!(exhausted.label(), "api（▲ 異常終了）");
+        assert!(Operation::Stop.available(&waiting));
+        assert!(Operation::Start.available(&waiting));
+        assert!(!Operation::Stop.available(&exhausted));
     }
 
     #[test]
