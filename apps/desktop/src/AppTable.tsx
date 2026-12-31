@@ -5,6 +5,7 @@ import {
 } from "./backend";
 import { BATCH_LABELS, BatchButtons, BatchConfirm, batchTargets, groupsOf } from "./Batch";
 import { isUnbuilt, appState, formatClock, formatExitCode, formatPorts, formatTime, restartNote } from "./format";
+import { isHighLoad, type LoadHistory, StartedCell, UsageCell } from "./usage";
 
 const FILTERS = [
   ["all", "すべて"],
@@ -22,6 +23,7 @@ const groupKey = (group: string | undefined) => (group ? `group:${group}` : UNGR
 
 type Props = {
   apps: AppOverview[];
+  load: LoadHistory;
   appsFile: string;
   trayErrors?: Record<string, BackendError>;
   selectedId?: string | null;
@@ -41,6 +43,7 @@ type FailureState = {
 
 export function AppTable({
   apps,
+  load,
   appsFile,
   trayErrors,
   selectedId,
@@ -146,6 +149,7 @@ export function AppTable({
       <AppRow
         key={app.id}
         app={app}
+        highLoad={isHighLoad(load, app)}
         selected={selectedId === app.id}
         pending={pending[app.id]}
         failure={failure}
@@ -200,6 +204,7 @@ export function AppTable({
           <colgroup>
             <col className="col-app" />
             <col className="col-state" />
+            <col className="col-usage" />
             <col className="col-pid" />
             <col className="col-port" />
             <col className="col-time" />
@@ -209,7 +214,8 @@ export function AppTable({
             <tr>
               <th>アプリ</th>
               <th>状態</th>
-              <th>PID</th>
+              <th>CPU / メモリ</th>
+              <th className="cell-pid">PID</th>
               <th>ポート</th>
               <th>起動時刻</th>
               <th aria-label="操作" />
@@ -255,7 +261,7 @@ function GroupHeading({ apps, group, disabled, onSelect }: HeadingProps) {
   return (
     <tbody className="group-heading">
       <tr>
-        <th colSpan={6} scope="rowgroup">
+        <th colSpan={7} scope="rowgroup">
           <div className="group-heading-content">
             <span className="group-name">{group ?? "グループなし"}</span>
             <span className="group-count">
@@ -271,6 +277,7 @@ function GroupHeading({ apps, group, disabled, onSelect }: HeadingProps) {
 
 type RowProps = {
   app: AppOverview;
+  highLoad: boolean;
   selected: boolean;
   pending: string | undefined;
   failure: FailureState | undefined;
@@ -281,7 +288,7 @@ type RowProps = {
   run: (label: string, action: "start" | "restart" | "stop", operation: () => Promise<unknown>, build?: boolean) => void;
 };
 
-function AppRow({ app, selected, pending, failure, disabled, onSelect, showLogs, showSettings, run }: RowProps) {
+function AppRow({ app, highLoad, selected, pending, failure, disabled, onSelect, showLogs, showSettings, run }: RowProps) {
   const running = app.state === "running";
   const building = Boolean(app.buildingSince);
   const locked = disabled || building || pending !== undefined;
@@ -396,13 +403,22 @@ function AppRow({ app, selected, pending, failure, disabled, onSelect, showLogs,
         <td>
           <State app={app} pending={building && pending !== CANCELLING ? undefined : pending} />
         </td>
-        <td className="number mono">{app.pid ?? "-"}</td>
+        {running ? (
+          <UsageCell cpuPercent={app.cpuPercent} memoryBytes={app.memoryBytes} high={highLoad} />
+        ) : (
+          <td className="number mono">-</td>
+        )}
+        <td className="number mono cell-pid">{app.pid ?? "-"}</td>
         <td className="number mono">
           {running ? formatPorts(app.ports) : app.configuredPorts && app.configuredPorts.length > 0 ? (
             <small className="mono">予定 {app.configuredPorts.join(", ")}</small>
           ) : formatPorts(app.ports)}
         </td>
-        <td className="number mono">{running ? formatTime(app.startedAt) : "-"}</td>
+        {running ? (
+          <StartedCell startedAt={app.startedAt} uptimeSeconds={app.uptimeSeconds} />
+        ) : (
+          <td className="number mono">-</td>
+        )}
         <td className="actions" onClick={(event) => event.stopPropagation()}>
           <button type="button" onClick={() => showLogs(building)}>ログ</button>
           <button type="button" disabled={locked || app.registered === false} onClick={showSettings}>設定</button>
@@ -459,7 +475,7 @@ function AppRow({ app, selected, pending, failure, disabled, onSelect, showLogs,
       </tr>
       {details.length > 0 && (
         <tr className="details">
-          <td colSpan={6}>{details}</td>
+          <td colSpan={7}>{details}</td>
         </tr>
       )}
     </tbody>

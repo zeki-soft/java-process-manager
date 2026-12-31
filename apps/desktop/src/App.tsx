@@ -23,7 +23,7 @@ const LABELS = {
 } as const;
 
 export default function App() {
-  const { overview, updatedAt, connection, refresh, connect } = useOverview();
+  const { overview, load, updatedAt, connection, refresh, connect } = useOverview();
   const [logApp, setLogApp] = useState<{ app: AppOverview; build?: boolean } | null>(null);
   const [settings, setSettings] = useState<{ app: AppOverview | null } | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -267,6 +267,7 @@ export default function App() {
                 </div>
                 <AppTable
                   apps={overview.apps}
+                  load={load}
                   appsFile={overview.appsFile}
                   trayErrors={overview.trayErrors}
                   selectedId={selectedId}
@@ -284,7 +285,7 @@ export default function App() {
                     そのほかのJava <span className="count-tag">{overview.external.length}</span>
                   </h2>
                 </div>
-                <ExternalTable processes={overview.external} disabled={disabled} refresh={refresh} />
+                <ExternalTable processes={overview.external} load={load} disabled={disabled} refresh={refresh} />
                 {overview.unreadableCount > 0 && (
                   <p className="footnote">
                     権限不足などで、Javaかどうか確認できないプロセスが{overview.unreadableCount}個あります。

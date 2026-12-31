@@ -56,6 +56,26 @@ export function formatPorts(ports: number[] | null): string {
   return ports.length > 0 ? ports.join(", ") : "-";
 }
 
+export function formatCpu(percent: number | null): string {
+  return percent === null ? UNKNOWN : `${percent.toFixed(1)}%`;
+}
+
+export function formatMemory(bytes: number | null): string {
+  if (bytes === null) return UNKNOWN;
+  const mb = Math.round(bytes / 1024 ** 2);
+  return mb < 1024 ? `${mb} MB` : `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
+/** 大きいほうから2つの単位で示す。 */
+export function formatUptime(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+  if (days > 0) return `${days}日${hours % 24}時間`;
+  if (hours > 0) return `${hours}時間${minutes % 60}分`;
+  return minutes > 0 ? `${minutes}分` : `${seconds}秒`;
+}
+
 /** `-1` のような負の値で知られるコードに合わせる。 */
 export function formatExitCode(code: number | null): string {
   return code === null ? UNKNOWN : String(code | 0);

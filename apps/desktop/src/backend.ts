@@ -48,6 +48,12 @@ export type AppOverview = {
   readiness?: "starting" | "ready" | "timedOut";
   pid: number | null;
   startedAt: string | null;
+  /** 起動からの秒数。 */
+  uptimeSeconds: number | null;
+  /** PC全体を100%としたCPU使用率。 */
+  cpuPercent: number | null;
+  /** 使っている物理メモリ。 */
+  memoryBytes: number | null;
   exitCode: number | null;
   exitedAt: string | null;
   stopReason: "requested" | "forced" | "exited" | "unknown" | null;
@@ -72,6 +78,12 @@ export type JavaProcess = {
   displayName?: string | null;
   command: string | null;
   startedAt: string | null;
+  /** 起動からの秒数。 */
+  uptimeSeconds: number | null;
+  /** PC全体を100%としたCPU使用率。 */
+  cpuPercent: number | null;
+  /** 使っている物理メモリ。 */
+  memoryBytes: number | null;
   workingDirectory: string | null;
   ports: number[] | null;
   git?: GitInfo | null;
@@ -82,6 +94,8 @@ export type Overview = {
   apps: AppOverview[];
   external: JavaProcess[];
   unreadableCount: number;
+  /** PCのスレッド数。 */
+  logicalProcessors: number;
   appsFile: string;
   configError: string | null;
   trayErrors?: Record<string, BackendError>;

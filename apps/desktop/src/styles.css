@@ -460,6 +460,10 @@ table {
   width: 10.5rem;
 }
 
+.col-usage {
+  width: 7.4rem;
+}
+
 .col-pid {
   width: 4.5rem;
 }
@@ -473,7 +477,7 @@ table {
 }
 
 .col-actions {
-  width: 14.2rem;
+  width: 14.8rem;
 }
 
 .col-ext-actions {
@@ -553,6 +557,27 @@ tr.selectable.selected td:first-child {
   border-radius: 3px;
   background: var(--surface-elevated);
   color: var(--muted);
+}
+
+.sub-line {
+  display: block;
+}
+
+.cpu.high {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.high-load {
+  margin-left: 0.35rem;
+  padding: 0.04rem 0.35rem;
+  border-radius: 3px;
+  background: var(--bad-bg);
+  color: var(--bad);
+  font-family: var(--font-ui);
+  font-size: 0.82em;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .git-badge {
@@ -656,9 +681,29 @@ pre {
   word-break: keep-all;
 }
 
+/* 狭い画面では、操作のボタンが隠れないよう、PIDの列を省いて幅を詰める。 */
 @media (max-width: 800px) {
   .col-state {
-    width: 7rem;
+    width: 6.4rem;
+  }
+
+  .col-usage {
+    width: 5.6rem;
+  }
+
+  .high-load {
+    display: block;
+    width: fit-content;
+    margin-left: 0;
+  }
+
+  .col-pid,
+  .cell-pid {
+    display: none;
+  }
+
+  .col-port {
+    width: 4.4rem;
   }
 
   .state ~ small {
