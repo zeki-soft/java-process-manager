@@ -355,6 +355,63 @@ fn readiness_times_out_without_stopping_the_app() {
 }
 
 #[test]
+fn wait_returns_when_ready_or_explains_the_timeout() {
+    let sandbox = Sandbox::new("wait");
+    let port = free_port().to_string();
+    sandbox.register(&[("app", &["web", &port]), ("other", &[])]);
+    sandbox.set_health_check("app", http_check(port.parse().unwrap(), 3));
+    let message = sandbox.error(&["start", "app", "--wait"], "ready_timeout");
+    assert!(message.contains("動いています"), "{message}");
+    let status = sandbox.json(&["status", "app"]);
+    assert_eq!(status["state"], "running");
+    assert_eq!(status["readiness"], "timedOut");
+
+    sandbox.set_healthy();
+    let ready = sandbox.json(&["restart", "app", "--wait"]);
+    assert_eq!(ready["readiness"], "ready");
+    assert_ne!(ready["pid"], status["pid"]);
+
+    // 確かめ方の設定がなければ、これまでの起動と同じ。
+    let other = sandbox.json(&["start", "other", "--wait"]);
+    assert_eq!(other["state"], "running");
+    assert_eq!(other.get("readiness"), None);
+}
+
+#[test]
+fn wait_fails_as_soon_as_the_app_exits() {
+    let sandbox = Sandbox::new("wait-exit");
+    let check = json!({ "type": "tcp", "port": free_port() });
+    sandbox.register(&[("app", &["late"]), ("other", &["quick"])]);
+    sandbox.set_health_check("app", check.clone());
+    sandbox.set_health_check("other", check.clone());
+    let message = sandbox.error(&["start", "app", "--wait"], "app_start_failed");
+    assert!(message.contains("終了コード 7"), "{message}");
+    // 見守りの2秒の間に正常終了しても、準備ができたことにはしない。
+    let message = sandbox.error(&["start", "other", "--wait"], "app_start_failed");
+    assert!(message.contains("done"), "出力を示すこと: {message}");
+
+    // 待っている間も、ほかの操作を受け付ける。
+    sandbox.register(&[("app", &[])]);
+    sandbox.set_health_check("app", check);
+    let waiting = sandbox
+        .command(&["start", "app", "--wait", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    sandbox.wait_ready();
+    let started = Instant::now();
+    assert_eq!(sandbox.json(&["stop", "app"])["stopReason"], "requested");
+    let output = waiting.wait_with_output().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["error"]["code"], "app_start_failed");
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(message.contains("停止されました"), "{message}");
+}
+
+#[test]
 fn restart_replaces_process() {
     let sandbox = Sandbox::new("restart");
     sandbox.register(&[("app", &[])]);

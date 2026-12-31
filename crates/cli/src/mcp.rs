@@ -12,7 +12,7 @@ use std::{
 
 use clap::Args;
 use java_manager_core::{
-    apps::is_valid_id,
+    apps::{AppStatus, is_valid_id},
     client::{Client, ClientError},
     launch,
     logs::MAX_TAIL_LINES,
@@ -291,7 +291,7 @@ fn tool_definitions(policy: &Policy) -> Value {
         },
         {
             "name": "get_java_process_status",
-            "description": "Get current status, PID, working directory, Git worktree metadata, and log paths for a registered Java application.",
+            "description": "Get current status, readiness (starting / ready / timedOut when a healthCheck is configured), PID, working directory, Git worktree metadata, and log paths for a registered Java application.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -326,6 +326,11 @@ fn tool_definitions(policy: &Policy) -> Value {
                         "type": "boolean",
                         "default": false,
                         "description": "Proceed even if a configured TCP port is already in use."
+                    },
+                    "waitUntilReady": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Wait until the app's configured healthCheck passes (up to its timeoutSeconds; other calls on this connection wait too). Fails with ready_timeout if it does not pass in time (the app keeps running). Without a healthCheck this has no effect. If your client's tool timeout is shorter, leave this false and poll readiness with get_java_process_status."
                     }
                 }
             },
@@ -382,6 +387,11 @@ fn tool_definitions(policy: &Policy) -> Value {
                         "type": "boolean",
                         "default": false,
                         "description": "Proceed even if a configured TCP port is used by another process."
+                    },
+                    "waitUntilReady": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Wait until the app's configured healthCheck passes (up to its timeoutSeconds; other calls on this connection wait too). Fails with ready_timeout if it does not pass in time (the app keeps running). Without a healthCheck this has no effect. If your client's tool timeout is shorter, leave this false and poll readiness with get_java_process_status."
                     }
                 }
             },
@@ -469,6 +479,8 @@ struct StartArgs {
     app_id: String,
     #[serde(default)]
     allow_port_conflict: bool,
+    #[serde(default)]
+    wait_until_ready: bool,
 }
 
 #[derive(Deserialize)]
@@ -604,10 +616,8 @@ async fn call_start(arguments: Value, client: &Client, policy: &Policy) -> Value
     if let Err(error) = ensure_daemon(client).await {
         return error;
     }
-    match client.start(&args.app_id, args.allow_port_conflict).await {
-        Ok(status) => tool_ok(json!(status)),
-        Err(error) => from_client_error(error),
-    }
+    let started = client.start(&args.app_id, args.allow_port_conflict).await;
+    launched(started, client, args.wait_until_ready).await
 }
 
 async fn call_stop(arguments: Value, client: &Client, policy: &Policy) -> Value {
@@ -651,7 +661,16 @@ async fn call_restart(arguments: Value, client: &Client, policy: &Policy) -> Val
     if let Err(error) = ensure_daemon(client).await {
         return error;
     }
-    match client.restart(&args.app_id, args.allow_port_conflict).await {
+    let started = client.restart(&args.app_id, args.allow_port_conflict).await;
+    launched(started, client, args.wait_until_ready).await
+}
+
+async fn launched(started: Result<AppStatus, ClientError>, client: &Client, wait: bool) -> Value {
+    let result = match started {
+        Ok(status) if wait => client.wait_until_ready(status).await,
+        result => result,
+    };
+    match result {
         Ok(status) => tool_ok(json!(status)),
         Err(error) => from_client_error(error),
     }

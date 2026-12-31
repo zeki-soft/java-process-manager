@@ -11,7 +11,7 @@ use std::{
 
 use clap::{Args, Parser, Subcommand};
 use java_manager_core::{
-    apps::is_valid_id,
+    apps::{AppStatus, is_valid_id},
     client::{Client, ClientError},
     java::JavaProcess,
     launch,
@@ -47,6 +47,9 @@ enum Command {
         /// 予定TCPポートの重複警告を無視して起動する
         #[arg(long)]
         allow_port_conflict: bool,
+        /// healthCheckで準備ができたと確認できるまで待つ
+        #[arg(long)]
+        wait: bool,
     },
     /// アプリに正常終了を頼み、終わるまで待つ
     Stop(StopArgs),
@@ -57,6 +60,9 @@ enum Command {
         /// 予定TCPポートの重複警告を無視して再起動する
         #[arg(long)]
         allow_port_conflict: bool,
+        /// healthCheckで準備ができたと確認できるまで待つ
+        #[arg(long)]
+        wait: bool,
     },
     /// アプリの状態を表示する
     Status {
@@ -258,11 +264,19 @@ async fn run(command: Command, json: bool) -> Result<Success, Failure> {
         Command::Start {
             app_id,
             allow_port_conflict,
-        } => app(client.start(&app_id, allow_port_conflict).await?),
+            wait,
+        } => {
+            let status = client.start(&app_id, allow_port_conflict).await?;
+            launched(&client, status, wait).await
+        }
         Command::Restart {
             app_id,
             allow_port_conflict,
-        } => app(client.restart(&app_id, allow_port_conflict).await?),
+            wait,
+        } => {
+            let status = client.restart(&app_id, allow_port_conflict).await?;
+            launched(&client, status, wait).await
+        }
         Command::Status { app_id } => app(client.status(&app_id).await?),
         Command::Logs { app_id, tail } => {
             let logs = client.logs(&app_id, tail).await?;
@@ -287,9 +301,17 @@ fn success(value: impl Serialize, text: String) -> Result<Success, Failure> {
     Ok((value, text))
 }
 
-fn app(status: java_manager_core::apps::AppStatus) -> Result<Success, Failure> {
+fn app(status: AppStatus) -> Result<Success, Failure> {
     let text = text::status(&status);
     success(status, text)
+}
+
+async fn launched(client: &Client, status: AppStatus, wait: bool) -> Result<Success, Failure> {
+    app(if wait {
+        client.wait_until_ready(status).await?
+    } else {
+        status
+    })
 }
 
 async fn stop_external(
