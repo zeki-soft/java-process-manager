@@ -254,6 +254,10 @@ fn mcp_end_to_end_lifecycle_matches_cli_and_enforces_stop_confirmation() {
     let mcp_status = mcp.call_tool(6, "get_java_process_status", json!({ "appId": "app" }));
     assert_eq!(mcp_status["isError"], false);
     assert_eq!(mcp_status["structuredContent"]["data"]["pid"], pid);
+    for key in ["cpuPercent", "memoryBytes", "uptimeSeconds"] {
+        let value = &mcp_status["structuredContent"]["data"][key];
+        assert!(value.is_number(), "{key}: {value}");
+    }
     assert_eq!(
         mcp_status["structuredContent"]["data"]["workingDirectory"],
         cli_status["workingDirectory"]

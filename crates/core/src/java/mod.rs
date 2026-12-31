@@ -14,7 +14,7 @@ use crate::git::{self, GitInfo};
 use windows::Jvm;
 
 /// 実行中のJavaプロセス。取得できなかった項目は `None`。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JavaProcess {
     pub pid: u32,
@@ -23,6 +23,12 @@ pub struct JavaProcess {
     /// 秘密情報を伏せた起動コマンド。
     pub command: Option<String>,
     pub started_at: Option<DateTime<Utc>>,
+    /// 起動からの秒数。
+    pub uptime_seconds: Option<u64>,
+    /// PC全体を100%としたCPU使用率。
+    pub cpu_percent: Option<f64>,
+    /// 使っている物理メモリ（ワーキングセット）。
+    pub memory_bytes: Option<u64>,
     pub java_version: Option<String>,
     pub working_directory: Option<String>,
     /// 待ち受け中のTCPポート。
@@ -42,7 +48,7 @@ pub struct JavaProcess {
     pub working_directory_missing: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessList {
     pub processes: Vec<JavaProcess>,
@@ -133,15 +139,19 @@ pub fn list() -> io::Result<ProcessList> {
                 }
                 None => (None, false),
             };
+            let started_at = match process.start_time() {
+                0 => None,
+                seconds => DateTime::from_timestamp(seconds as i64, 0),
+            };
             JavaProcess {
                 pid,
                 name: process.name().to_string_lossy().into_owned(),
                 executable: process.exe().and_then(path_text),
                 command: command_text(process.cmd()),
-                started_at: match process.start_time() {
-                    0 => None,
-                    seconds => DateTime::from_timestamp(seconds as i64, 0),
-                },
+                started_at,
+                uptime_seconds: uptime(started_at),
+                cpu_percent: None,
+                memory_bytes: None,
                 java_version,
                 working_directory,
                 ports: ports
@@ -159,6 +169,12 @@ pub fn list() -> io::Result<ProcessList> {
         processes,
         unreadable_count,
     })
+}
+
+/// 起動からの秒数。時計を戻されても負にはしない。
+pub(crate) fn uptime(started_at: Option<DateTime<Utc>>) -> Option<u64> {
+    let elapsed = Utc::now() - started_at?;
+    Some(elapsed.num_seconds().max(0).unsigned_abs())
 }
 
 /// Windowsは作業フォルダを末尾の `\` 付きで持つため、`C:\` のような最上位以外は取り除く。

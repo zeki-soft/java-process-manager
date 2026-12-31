@@ -9,7 +9,17 @@ use java_manager_core::{
 };
 use unicode_width::UnicodeWidthStr;
 
-const HEADER: [&str; 6] = ["PID", "名前", "バージョン", "ポート", "起動時刻", "区分"];
+const HEADER: [&str; 9] = [
+    "PID",
+    "名前",
+    "バージョン",
+    "ポート",
+    "起動時刻",
+    "稼働時間",
+    "CPU",
+    "メモリ",
+    "区分",
+];
 const UNKNOWN: &str = "不明";
 
 pub fn list(list: &ProcessList) -> String {
@@ -225,6 +235,14 @@ fn headline(status: &AppStatus) -> String {
 
 pub fn status(status: &AppStatus) -> String {
     let mut lines = vec![headline(status)];
+    if status.state == AppState::Running {
+        lines.push(format!(
+            "  使用量:     CPU {}、メモリ {}、稼働 {}",
+            cpu(status.cpu_percent),
+            memory(status.memory_bytes),
+            uptime(status.uptime_seconds)
+        ));
+    }
     if let Some(since) = status.building_since {
         lines.push(format!("  ビルド中:   {} から", time(Some(since))));
     }
@@ -278,6 +296,33 @@ fn time(time: Option<DateTime<Utc>>) -> String {
     )
 }
 
+fn cpu(percent: Option<f64>) -> String {
+    percent.map_or_else(|| UNKNOWN.to_owned(), |percent| format!("{percent:.1}%"))
+}
+
+fn memory(bytes: Option<u64>) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    match bytes.map(|bytes| bytes as f64 / MB) {
+        None => UNKNOWN.to_owned(),
+        Some(mb) if mb.round() < 1024.0 => format!("{mb:.0} MB"),
+        Some(mb) => format!("{:.1} GB", mb / 1024.0),
+    }
+}
+
+/// 大きいほうから2つの単位で示す。
+fn uptime(seconds: Option<u64>) -> String {
+    let Some(seconds) = seconds else {
+        return UNKNOWN.to_owned();
+    };
+    let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86_400);
+    match (days, hours, minutes) {
+        (0, 0, 0) => format!("{seconds}秒"),
+        (0, 0, _) => format!("{minutes}分"),
+        (0, _, _) => format!("{hours}時間{}分", minutes % 60),
+        _ => format!("{days}日{}時間", hours % 24),
+    }
+}
+
 fn row(process: &JavaProcess) -> [String; HEADER.len()] {
     let ports = match &process.ports {
         None => UNKNOWN.to_owned(),
@@ -302,6 +347,9 @@ fn row(process: &JavaProcess) -> [String; HEADER.len()] {
         text(&process.java_version),
         ports,
         time(process.started_at),
+        uptime(process.uptime_seconds),
+        cpu(process.cpu_percent),
+        memory(process.memory_bytes),
         origin,
     ]
 }
@@ -341,6 +389,9 @@ mod tests {
             executable: None,
             command: None,
             started_at: None,
+            uptime_seconds: None,
+            cpu_percent: None,
+            memory_bytes: None,
             java_version: None,
             working_directory: None,
             ports: None,
@@ -359,8 +410,8 @@ mod tests {
             unreadable_count: 3,
         });
         let expected = "\
-PID  名前      バージョン  ポート  起動時刻  区分
-42   java.exe  不明        不明    不明      外部起動
+PID  名前      バージョン  ポート  起動時刻  稼働時間  CPU   メモリ  区分
+42   java.exe  不明        不明    不明      不明      不明  不明    外部起動
   実行ファイル: 不明
   作業フォルダ: 不明
   コマンド:     不明
@@ -368,6 +419,25 @@ PID  名前      バージョン  ポート  起動時刻  区分
 1個のJavaプロセスが見つかりました
 権限不足などで、Javaかどうか確認できないプロセスが3個あります";
         assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn formats_usage_with_readable_units() {
+        assert_eq!(cpu(Some(0.0)), "0.0%");
+        assert_eq!(cpu(Some(12.5)), "12.5%");
+        const MB: u64 = 1024 * 1024;
+        assert_eq!(memory(Some(744 * MB)), "744 MB");
+        assert_eq!(memory(Some(1024 * MB - 1)), "1.0 GB");
+        assert_eq!(memory(Some(2560 * MB)), "2.5 GB");
+        for (seconds, expected) in [
+            (0, "0秒"),
+            (59, "59秒"),
+            (3599, "59分"),
+            (7500, "2時間5分"),
+            (86_400, "1日0時間"),
+        ] {
+            assert_eq!(uptime(Some(seconds)), expected);
+        }
     }
 
     #[test]

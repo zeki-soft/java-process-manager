@@ -16,6 +16,7 @@ use windows_sys::Win32::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
             TH32CS_SNAPPROCESS,
         },
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
         Threading::{
             GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
             PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
@@ -47,6 +48,15 @@ impl ProcessHandle {
 
     pub fn open(pid: u32) -> io::Result<Self> {
         let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
+        Self::open_with(pid, access)
+    }
+
+    /// 止める権限がない相手でも、使用量は読めることがある。
+    pub fn open_for_reading(pid: u32) -> io::Result<Self> {
+        Self::open_with(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+    }
+
+    fn open_with(pid: u32, access: u32) -> io::Result<Self> {
         // SAFETY: 引数は値だけ。成功時のハンドルの所有権を移す。
         unsafe {
             let handle = OpenProcess(access, 0, pid);
@@ -59,7 +69,24 @@ impl ProcessHandle {
 
     /// 起動時刻を、Windowsの記録どおりの細かさ（100ナノ秒単位）で返す。
     pub fn created(&self) -> io::Result<u64> {
-        Ok(self.times()?.0)
+        Ok(self.times()?.created)
+    }
+
+    /// 起動時刻と、これまでに使ったCPU時間（どちらも100ナノ秒単位）。
+    pub fn cpu_time(&self) -> io::Result<(u64, u64)> {
+        let times = self.times()?;
+        Ok((times.created, times.cpu))
+    }
+
+    /// 使っている物理メモリ（ワーキングセット）。
+    pub fn memory_bytes(&self) -> io::Result<u64> {
+        let mut counters = PROCESS_MEMORY_COUNTERS::default();
+        let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        // SAFETY: ハンドルは有効で、出力先の大きさを正しく渡す。
+        if unsafe { GetProcessMemoryInfo(self.handle.as_raw_handle(), &mut counters, size) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(counters.WorkingSetSize as u64)
     }
 
     pub fn started_at(&self) -> io::Result<DateTime<Utc>> {
@@ -82,7 +109,7 @@ impl ProcessHandle {
         let at = self
             .times()
             .ok()
-            .and_then(|(_, exited)| to_datetime(exited));
+            .and_then(|times| to_datetime(times.exited));
         Ok(Some(Exit { code, at }))
     }
 
@@ -164,7 +191,7 @@ impl ProcessHandle {
         Ok(tree.into_iter().map(|(pid, _)| pid).collect())
     }
 
-    fn times(&self) -> io::Result<(u64, u64)> {
+    fn times(&self) -> io::Result<Times> {
         let mut times = [FILETIME::default(); 4];
         let [created, exited, kernel, user] = &mut times;
         // SAFETY: ハンドルは有効で、出力先はこの関数内の変数。
@@ -173,8 +200,19 @@ impl ProcessHandle {
         if result == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok((to_u64(times[0]), to_u64(times[1])))
+        let [created, exited, kernel, user] = times.map(to_u64);
+        Ok(Times {
+            created,
+            exited,
+            cpu: kernel + user,
+        })
     }
+}
+
+struct Times {
+    created: u64,
+    exited: u64,
+    cpu: u64,
 }
 
 fn to_u64(time: FILETIME) -> u64 {
