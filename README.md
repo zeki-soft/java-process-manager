@@ -61,9 +61,9 @@ npm run build:installer
 
 `target/release/bundle/nsis/Java Process Manager_<version>_x64-setup.exe` が生成されます。
 
-- **インストール方式**: 管理者権限が不要なユーザー単位インストール（既定: `%LOCALAPPDATA%\Programs\Java Process Manager`）です。`java-manager-desktop.exe` と同じフォルダに `java-managerd.exe` と `java-manager.exe` が同梱されます。
-- **更新時の動作**: インストール開始前に既存の `java-manager.exe daemon stop` を自動実行して常駐プロセスを停止します。起動中のJavaアプリは動き続けます。
-- **アンインストールと設定保存方針**: Windowsの「アプリと機能」またはインストール先の `uninstall.exe` からアンインストールできます。アンインストール時は常駐プロセスを停止し、ログオン時の自動起動登録も自動で解除します。登録設定（`%APPDATA%\java-manager`）とログ・状態（`%LOCALAPPDATA%\java-manager`）は、再インストールや更新時にDPAPI保護済みの設定を引き継げるよう**残します**。設定やログも含めて完全に削除したい場合は、アンインストール後にこれら2つのフォルダを削除してください。
+- **インストール方式**: 管理者権限が不要なユーザー単位インストール（既定: `%LOCALAPPDATA%\Java Process Manager`）です。`java-manager-desktop.exe` と同じフォルダに `java-managerd.exe` と `java-manager.exe` が同梱されます。
+- **更新時の動作**: インストール開始前に既存の `java-manager.exe daemon stop` を自動実行して常駐プロセスを停止します。起動中のJavaアプリは動き続けます。停止できないときは確認を表示し、アプリ内の更新とサイレント実行（`/S`）では中断します。CodexなどがMCPサーバーを使っている間も更新できますが、新しい版を使うには、更新後にそのセッションを開き直してください。
+- **アンインストールと設定保存方針**: Windowsの「アプリと機能」またはインストール先の `uninstall.exe` からアンインストールできます。アンインストール時は常駐プロセスを停止し、ログオン時の自動起動登録も自動で解除します。登録設定（`%APPDATA%\java-manager`）とログ・状態（`%LOCALAPPDATA%\java-manager`）は、再インストールや更新時にDPAPI保護済みの設定を引き継げるよう**残します**。MCPサーバーが動いていると `java-manager.exe` が残るので、先にCodexなどのセッションを終えてください。設定やログも含めて完全に削除したい場合は、アンインストール後にこれら2つのフォルダを削除してください。
 
 ### Windows Defender 等の配布上の注意点
 
@@ -84,11 +84,13 @@ npm run build:installer
 2. GitHub リポジトリの **Settings → Secrets and variables → Actions** に以下を登録します。
    - **Secrets**: `TAURI_SIGNING_PRIVATE_KEY`（生成した `.key` ファイルの内容）および必要に応じて `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
    - **Variables**: `TAURI_UPDATER_PUBKEY`（生成した `.key.pub` ファイルの内容）
-3. `Cargo.toml` / `apps/desktop/package.json` のバージョンを更新し、タグを push すると署名付き NSIS インストーラー・`.sig`・`latest.json` が GitHub Releases へ自動公開されます。
+3. `Cargo.toml` と `apps/desktop/package.json` のバージョンを同じ値に更新し、それと同じ番号のタグを push すると、署名付き NSIS インストーラー・`.sig`・`latest.json` が GitHub Releases へ自動公開されます。番号が違うと、公開せずに止まります。
    ```powershell
    git tag v0.2.0
    git push origin v0.2.0
    ```
+
+公開に失敗したときは、ワークフローを手動で実行し、同じタグを入力するとやり直せます。そのタグのソースからビルドします。
 
 ※ 公開鍵を埋め込まずにローカルビルドした場合は、安全のためアプリ内アップデートは無効として案内表示されます。
 
