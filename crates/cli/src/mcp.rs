@@ -291,7 +291,7 @@ fn tool_definitions(policy: &Policy) -> Value {
         },
         {
             "name": "get_java_process_status",
-            "description": "Get current status, readiness (starting / ready / timedOut when a healthCheck is configured), PID, working directory, Git worktree metadata, and log paths for a registered Java application.",
+            "description": "Get current status, readiness (starting / ready / timedOut when a healthCheck is configured), autoRestart progress (nextRetryAt while a crashed app waits to be restarted; stop_java_application cancels it), PID, working directory, Git worktree metadata, and log paths for a registered Java application.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,

@@ -138,11 +138,25 @@ pub fn status(status: &AppStatus) -> String {
             status.pid.unwrap_or_default(),
             time(status.started_at)
         ),
-        AppState::Failed => format!(
-            "異常終了（終了コード {}、{}）",
-            exit_code(status),
-            time(status.exited_at)
-        ),
+        AppState::Failed => {
+            let restart = match &status.auto_restart {
+                Some(restart) if restart.is_waiting() => format!(
+                    "再起動待ち（{}/{}、予定 {}、",
+                    restart.attempt,
+                    restart.max_retries,
+                    time(restart.next_retry_at)
+                ),
+                Some(restart) if restart.exhausted => {
+                    format!("異常終了（自動再起動に{}回失敗、", restart.attempt)
+                }
+                _ => "異常終了（".to_owned(),
+            };
+            format!(
+                "{restart}終了コード {}、{}）",
+                exit_code(status),
+                time(status.exited_at)
+            )
+        }
         AppState::Stopped => match status.stop_reason {
             None => "停止（まだ起動していません）".to_owned(),
             Some(StopReason::Unknown) => {
@@ -163,6 +177,17 @@ pub fn status(status: &AppStatus) -> String {
         _ => printable(&status.name),
     };
     let mut lines = vec![format!("{title}（{}）: {state}", status.id)];
+    if let Some(restart) = &status.auto_restart {
+        if status.state == AppState::Running {
+            lines.push(format!(
+                "  自動再起動: {}/{}回目で起動しました",
+                restart.attempt, restart.max_retries
+            ));
+        }
+        if let Some(error) = &restart.last_error {
+            lines.push(format!("  再起動できなかった理由: {}", message(error)));
+        }
+    }
     if let Some(git) = &status.git {
         let missing = if git.missing { " [削除済み]" } else { "" };
         lines.push(format!(

@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, fs, io, path::Path};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::{HealthCheck, StopReason};
+use super::{AutoRestartStatus, HealthCheck, StopReason};
 use crate::git::GitInfo;
 
 pub type Records = BTreeMap<String, Record>;
@@ -30,6 +30,9 @@ pub enum Record {
         /// 起動したときの設定。常駐プロセスが入れ替わったら、これで確認し直す。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         health_check: Option<HealthCheck>,
+        /// 自動再起動で起動したなら、何回目か。立ち直ったら消す。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        auto_restart: Option<AutoRestartStatus>,
     },
     #[serde(rename_all = "camelCase")]
     Exited {
@@ -39,6 +42,12 @@ pub enum Record {
         reason: StopReason,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         log_run: Option<String>,
+        /// 自動再起動の予定か、上限に達した記録。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        auto_restart: Option<AutoRestartStatus>,
+        /// 予定を立てたサインイン。サインインし直した後に起動しないために使う。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        logon_session: Option<u64>,
     },
 }
 
@@ -97,6 +106,7 @@ mod tests {
                 port: 8080,
                 timeout_seconds: 60,
             }),
+            auto_restart: None,
         };
         let records = Records::from([("app".to_owned(), record)]);
         save(&file, &records).unwrap();

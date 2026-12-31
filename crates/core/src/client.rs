@@ -208,6 +208,16 @@ impl Client {
             }
         };
         let mut message = format!("アプリ「{}」は、{reason}", status.id);
+        if let Some(plan) = status
+            .auto_restart
+            .as_ref()
+            .filter(|plan| plan.is_waiting())
+        {
+            message.push_str(&format!(
+                "。自動で再起動します（{}/{}）",
+                plan.attempt, plan.max_retries
+            ));
+        }
         if status.state != AppState::Running
             && !stopped
             && let Ok(logs) = self.logs(&status.id, FAILURE_LINES).await
