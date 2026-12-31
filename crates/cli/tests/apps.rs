@@ -26,6 +26,13 @@ public class App {
             while (!Files.exists(dir.resolve("exit.txt"))) Thread.sleep(30);
             System.exit(7);
         }
+        if (mode.equals("busy")) {
+            // 1スレッドを使い続ける。
+            Files.writeString(dir.resolve("ready.txt"), "busy");
+            long end = System.nanoTime() + 120_000_000_000L;
+            while (System.nanoTime() < end) { }
+            return;
+        }
         if (mode.equals("late")) { Thread.sleep(3500); System.exit(7); }
         if (mode.equals("protected") && !"機密テスト用-8".equals(System.getenv("JPM_TEST_VALUE"))) { System.exit(43); }
         if (mode.equals("logs")) {
@@ -279,6 +286,25 @@ fn http_check(port: u16, timeout: u16) -> Value {
     })
 }
 
+/// 終了コードも、もう誰にも読めないか。終了しても、ほかの常駐プロセスが `list` などで
+/// 調べている間は読めるため、一覧から消えただけでは足りない。
+fn is_gone(pid: u64) -> bool {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    let pid = u32::try_from(pid).unwrap();
+    // SAFETY: 引数は値だけで、開けたハンドルはすぐに閉じる。
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return true;
+        }
+        CloseHandle(handle);
+    }
+    false
+}
+
 fn is_running(pid: u64) -> bool {
     let output = Command::new("tasklist")
         .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
@@ -300,7 +326,10 @@ fn starts_reports_and_stops_gracefully() {
     assert_eq!(started["state"], "running");
     let pid = started["pid"].as_u64().unwrap();
     assert_eq!(sandbox.wait_ready(), "hello world|test|");
-    assert_eq!(sandbox.json(&["status", "app"]), started);
+    assert_eq!(
+        without_usage(&sandbox.json(&["status", "app"])),
+        without_usage(&started)
+    );
     assert_eq!(sandbox.json(&["status", "other"])["state"], "stopped");
 
     let list = sandbox.json(&["list"]);
@@ -926,9 +955,12 @@ fn app_survives_daemon_and_is_adopted() {
     sandbox.json(&["daemon", "stop"]);
     assert!(is_running(started["pid"].as_u64().unwrap()));
     fs::write(sandbox.work().join("exit.txt"), []).unwrap();
-    wait_until(|| (!is_running(other)).then_some(()));
+    wait_until(|| is_gone(other).then_some(()));
 
-    assert_eq!(sandbox.json(&["status", "app"]), started);
+    assert_eq!(
+        without_usage(&sandbox.json(&["status", "app"])),
+        without_usage(&started)
+    );
     sandbox.error(&["start", "app"], "already_running");
     let vanished = sandbox.json(&["status", "other"]);
     assert_eq!(vanished["state"], "stopped");
@@ -1082,6 +1114,56 @@ fn explains_configuration_mistakes() {
     assert!(message.contains("jra"), "{message}");
     let message = sandbox.error(&["start", "none"], "app_not_found");
     assert!(message.contains("app"), "{message}");
+}
+
+/// 測るたびに変わる値を除く。
+fn without_usage(status: &Value) -> Value {
+    let mut status = status.clone();
+    for key in ["cpuPercent", "memoryBytes", "uptimeSeconds"] {
+        let removed = status.as_object_mut().unwrap().remove(key);
+        assert!(removed.is_some(), "{key}: {status}");
+    }
+    status
+}
+
+#[test]
+fn reports_cpu_memory_and_uptime_of_running_java() {
+    let sandbox = Sandbox::new("usage");
+    sandbox.register(&[("app", &["busy"]), ("other", &[])]);
+    let stopped = sandbox.json(&["status", "app"]);
+    for key in ["cpuPercent", "memoryBytes", "uptimeSeconds"] {
+        assert_eq!(stopped[key], Value::Null, "{key}");
+    }
+
+    let pid = sandbox.json(&["start", "app"])["pid"].clone();
+    // 最初の問い合わせから値が出る。
+    let status = sandbox.json(&["status", "app"]);
+    let one_thread = 100.0 / overview(&sandbox)["logicalProcessors"].as_f64().unwrap();
+    let cpu = |value: &Value| value["cpuPercent"].as_f64().unwrap();
+    // ほかのテストとCPUを取り合うので、下限は緩くする。
+    let busy = |value: &Value| (one_thread * 0.2..=100.0).contains(&cpu(value));
+    assert!(busy(&status), "{status}");
+    assert!(status["memoryBytes"].as_u64().unwrap() > 10 * 1024 * 1024);
+    // 起動を2秒見守った後なので、少なくとも1秒はたっている。
+    assert!((1..60).contains(&status["uptimeSeconds"].as_u64().unwrap()));
+
+    // 続けて求めても、短すぎる間隔で計算しない。
+    for _ in 0..3 {
+        let list = sandbox.json(&["list"]);
+        let processes = list["processes"].as_array().unwrap();
+        let found = processes.iter().find(|p| p["pid"] == pid).unwrap();
+        assert!(busy(found), "{found}");
+        assert!(found["memoryBytes"].is_u64() && found["uptimeSeconds"].is_u64());
+    }
+    let listed = overview(&sandbox);
+    assert!(busy(&listed["apps"][0]), "{listed}");
+    assert_eq!(listed["apps"][1]["cpuPercent"], Value::Null);
+
+    sandbox.json(&["start", "other"]);
+    wait_until(|| (cpu(&sandbox.json(&["status", "other"])) < one_thread * 0.2).then_some(()));
+    let text = sandbox.run(&["status", "app"]);
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("CPU ") && text.contains("稼働"), "{text}");
 }
 
 fn overview(sandbox: &Sandbox) -> Value {
@@ -1421,7 +1503,11 @@ fn overview_covers_registered_and_external() {
 
     let apps = seen["apps"].as_array().unwrap();
     let cli = sandbox.json(&["list", "--all"]);
-    assert_eq!(cli["apps"], seen["apps"]);
+    let settled = |list: &Value| -> Vec<Value> {
+        let apps = list["apps"].as_array().unwrap();
+        apps.iter().map(without_usage).collect()
+    };
+    assert_eq!(settled(&cli), settled(&seen));
     assert_eq!(cli["configError"], seen["configError"]);
     assert!(
         cli["external"]

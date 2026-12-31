@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { type BackendError, type JavaProcess, gitLabel, stopExternal, toBackendError } from "./backend";
 import { formatPorts, formatTime, UNKNOWN } from "./format";
+import { isHighLoad, type LoadHistory, StartedCell, UsageCell } from "./usage";
 
 type Props = {
   processes: JavaProcess[];
+  load: LoadHistory;
   disabled: boolean;
   refresh: () => Promise<void>;
 };
 
-export function ExternalTable({ processes, disabled, refresh }: Props) {
+export function ExternalTable({ processes, load, disabled, refresh }: Props) {
   const [target, setTarget] = useState<JavaProcess | null>(null);
   const [stopping, setStopping] = useState<number | null>(null);
   const [failure, setFailure] = useState<BackendError | null>(null);
@@ -44,6 +46,7 @@ export function ExternalTable({ processes, disabled, refresh }: Props) {
       <table className="external-table">
         <colgroup>
           <col className="col-app" />
+          <col className="col-usage" />
           <col className="col-pid" />
           <col className="col-port" />
           <col className="col-time" />
@@ -52,7 +55,8 @@ export function ExternalTable({ processes, disabled, refresh }: Props) {
         <thead>
           <tr>
             <th>名前</th>
-            <th>PID</th>
+            <th>CPU / メモリ</th>
+            <th className="cell-pid">PID</th>
             <th>ポート</th>
             <th>起動時刻</th>
             <th aria-label="操作" />
@@ -80,9 +84,14 @@ export function ExternalTable({ processes, disabled, refresh }: Props) {
                   {process.workingDirectory ?? `作業フォルダ ${UNKNOWN}`}
                 </small>
               </td>
-              <td className="number mono">{process.pid}</td>
+              <UsageCell
+                cpuPercent={process.cpuPercent}
+                memoryBytes={process.memoryBytes}
+                high={isHighLoad(load, process)}
+              />
+              <td className="number mono cell-pid">{process.pid}</td>
               <td className="number mono">{formatPorts(process.ports)}</td>
-              <td className="number mono">{formatTime(process.startedAt)}</td>
+              <StartedCell startedAt={process.startedAt} uptimeSeconds={process.uptimeSeconds} />
               <td className="actions">
                 <button
                   type="button"

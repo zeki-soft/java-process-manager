@@ -12,6 +12,9 @@ const app = (id: string, fields: Partial<AppOverview> = {}): AppOverview => ({
   state: "stopped",
   pid: null,
   startedAt: null,
+  uptimeSeconds: null,
+  cpuPercent: null,
+  memoryBytes: null,
   exitCode: null,
   exitedAt: null,
   stopReason: null,
@@ -24,6 +27,9 @@ const running: Partial<AppOverview> = {
   state: "running",
   pid: 100,
   startedAt: "2026-12-28T00:00:00Z",
+  uptimeSeconds: 7500,
+  cpuPercent: 0.5,
+  memoryBytes: 744 * 1024 * 1024,
   ports: [8080],
 };
 const idea: JavaProcess = {
@@ -31,6 +37,9 @@ const idea: JavaProcess = {
   name: "idea64.exe",
   command: "idea64.exe -Xmx2g",
   startedAt: "2026-12-28T00:12:00Z",
+  uptimeSeconds: 90,
+  cpuPercent: 3,
+  memoryBytes: 2.5 * 1024 ** 3,
   workingDirectory: "C:\\ide",
   ports: null,
 };
@@ -71,6 +80,7 @@ beforeEach(() => {
     ],
     external: [idea],
     unreadableCount: 130,
+    logicalProcessors: 8,
     appsFile: "C:\\config\\apps.json",
     configError: null,
   };
@@ -106,6 +116,52 @@ test("登録したアプリと、そのほかのJavaを分けて表示する", a
   expect(within(external).getByText("不明")).toBeTruthy();
   expect(within(external).getByText(/このツールで起動したものではありません/)).toBeTruthy();
   expect(within(external).queryByRole("button", { name: "再起動" })).toBeNull();
+});
+
+test("CPU・メモリ使用量と稼働時間を表示する", async () => {
+  data.external.push({ ...idea, pid: 77, name: "locked.exe", ports: [], startedAt: null, uptimeSeconds: null, cpuPercent: null, memoryBytes: null });
+  await open();
+  const api = row("apiアプリ");
+  for (const text of ["0.5%", "744 MB", "2時間5分"]) expect(within(api).getByText(text)).toBeTruthy();
+  const ide = screen.getByText("idea64.exe").closest("tr") as HTMLElement;
+  for (const text of ["3.0%", "2.5 GB", "1分"]) expect(within(ide).getByText(text)).toBeTruthy();
+  // 読めない値は「不明」、止まっているアプリは「-」にする。
+  const locked = screen.getByText("locked.exe").closest("tr") as HTMLElement;
+  expect(within(locked).getAllByText("不明").length).toBeGreaterThanOrEqual(2);
+  expect(within(row("adminアプリ")).queryByText("不明")).toBeNull();
+});
+
+test("1スレッド分以上のCPUを10秒続けて使ったら高負荷と示す", async () => {
+  const load = (cpuPercent: number) => {
+    data = {
+      ...data,
+      apps: data.apps.map((item) => (item.id === "api" ? { ...item, cpuPercent } : item)),
+      external: [{ ...idea, cpuPercent }],
+    };
+  };
+  const shown = () => screen.queryAllByText("高負荷").length;
+  // 8スレッドのPCでは、1スレッド分が12.5%。測定の誤差で少し下がっても数える。
+  load(12.3);
+  await open();
+  await advance(8000);
+  expect(shown()).toBe(0);
+  await advance(2000);
+  expect(shown()).toBe(2);
+  load(5);
+  await advance(2000);
+  expect(shown()).toBe(0);
+  // 途中で下がったら、最初から数え直す。
+  load(50);
+  await advance(8000);
+  expect(shown()).toBe(0);
+  // 同じPIDでも、起動し直したものは別に数える。
+  data = {
+    ...data,
+    apps: data.apps.map((item) => (item.id === "api" ? { ...item, startedAt: "2026-12-28T02:59:00Z" } : item)),
+  };
+  await advance(4000);
+  expect(within(row("apiアプリ")).queryByText("高負荷")).toBeNull();
+  expect(shown()).toBe(1);
 });
 
 test("新規登録では個別の引数と機密環境変数を保存する", async () => {

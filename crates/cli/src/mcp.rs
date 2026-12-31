@@ -270,7 +270,7 @@ fn tool_definitions(policy: &Policy) -> Value {
     json!([
         {
             "name": "list_java_processes",
-            "description": "List registered Java applications (including stopped apps by default) and external Java processes from the local Java Process Manager daemon.",
+            "description": "List registered Java applications (including stopped apps by default) and external Java processes from the local Java Process Manager daemon. Running ones include cpuPercent (100 = the whole PC; one fully used thread is 100 / logicalProcessors), memoryBytes (working set) and uptimeSeconds; null means it could not be read.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -291,7 +291,7 @@ fn tool_definitions(policy: &Policy) -> Value {
         },
         {
             "name": "get_java_process_status",
-            "description": "Get current status, readiness (starting / ready / timedOut when a healthCheck is configured), autoRestart progress (nextRetryAt while a crashed app waits to be restarted; stop_java_application cancels it), PID, working directory, Git worktree metadata, and log paths for a registered Java application.",
+            "description": "Get current status, readiness (starting / ready / timedOut when a healthCheck is configured), autoRestart progress (nextRetryAt while a crashed app waits to be restarted; stop_java_application cancels it), PID, cpuPercent (100 = the whole PC), memoryBytes (working set), uptimeSeconds, working directory, Git worktree metadata, and log paths for a registered Java application.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,

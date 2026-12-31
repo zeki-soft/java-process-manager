@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type BackendError, connectBackend, fetchOverview, type Overview, toBackendError } from "./backend";
+import { NO_LOAD, trackLoad } from "./usage";
 
 const POLL_INTERVAL_MS = 2000;
 
@@ -11,19 +12,22 @@ export type Connection =
 /** 一覧を定期的に読む。失敗しても、最後に読めた一覧は残す。 */
 export function useOverview() {
   const [overview, setOverview] = useState<Overview | null>(null);
+  const [load, setLoad] = useState(NO_LOAD);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [connection, setConnection] = useState<Connection>({ state: "connecting" });
   // 後から始めた読み込みだけを採用し、遅れて届いた古い結果で表示を戻さない。
   const latest = useRef(0);
   const connecting = useRef(false);
 
-  const load = useCallback(async (request: () => Promise<Overview>) => {
+  const read = useCallback(async (request: () => Promise<Overview>) => {
     const id = ++latest.current;
     try {
       const next = await request();
       if (id !== latest.current) return;
+      const now = new Date();
       setOverview(next);
-      setUpdatedAt(new Date());
+      setLoad((last) => trackLoad(last, next, now.getTime()));
+      setUpdatedAt(now);
       setConnection({ state: "connected" });
     } catch (error) {
       if (id !== latest.current) return;
@@ -31,18 +35,18 @@ export function useOverview() {
     }
   }, []);
 
-  const refresh = useCallback(() => load(fetchOverview), [load]);
+  const refresh = useCallback(() => read(fetchOverview), [read]);
 
   /** 常駐プロセスを起動してよいのは、画面を開いたときと「再接続」だけ。 */
   const connect = useCallback(async () => {
     connecting.current = true;
     setConnection({ state: "connecting" });
-    await load(async () => {
+    await read(async () => {
       await connectBackend();
       return fetchOverview();
     });
     connecting.current = false;
-  }, [load]);
+  }, [read]);
 
   useEffect(() => {
     let active = true;
@@ -61,5 +65,5 @@ export function useOverview() {
     };
   }, [connect, refresh]);
 
-  return { overview, updatedAt, connection, refresh, connect };
+  return { overview, load, updatedAt, connection, refresh, connect };
 }

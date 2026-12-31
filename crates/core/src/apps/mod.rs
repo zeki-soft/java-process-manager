@@ -36,6 +36,7 @@ use crate::{
     logs,
     paths::Paths,
     process::ProcessHandle,
+    usage::{Sampler, logical_processors},
 };
 use labels::{ProcessLabel, ProcessLabels};
 use state::{Record, Records};
@@ -96,7 +97,7 @@ pub enum StopReason {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppStatus {
     pub id: String,
@@ -109,6 +110,12 @@ pub struct AppStatus {
     pub readiness: Option<Readiness>,
     pub pid: Option<u32>,
     pub started_at: Option<DateTime<Utc>>,
+    /// 起動からの秒数。動いていなければ `None`。
+    pub uptime_seconds: Option<u64>,
+    /// PC全体を100%としたCPU使用率。一覧と状態の問い合わせでだけ測る。
+    pub cpu_percent: Option<f64>,
+    /// 使っている物理メモリ（ワーキングセット）。一覧と状態の問い合わせでだけ測る。
+    pub memory_bytes: Option<u64>,
     pub exit_code: Option<u32>,
     pub exited_at: Option<DateTime<Utc>>,
     /// 一度も起動していなければ `None`。
@@ -150,7 +157,7 @@ pub struct ProcessNameResult {
 }
 
 /// 画面に出す内容。1回の調査の結果なので、互いに食い違わない。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Overview {
     /// 登録した順。登録を消しても動いているアプリは末尾に加える。
@@ -158,12 +165,14 @@ pub struct Overview {
     /// 管理対象ではないJava。
     pub external: Vec<JavaProcess>,
     pub unreadable_count: usize,
+    /// PC全体のスレッド数。`cpu_percent` が何スレッド分かを求めるのに使う。
+    pub logical_processors: u32,
     pub apps_file: String,
     /// どのアプリのものか分からない、設定の誤り。
     pub config_error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppOverview {
     #[serde(flatten)]
@@ -198,6 +207,7 @@ pub struct Manager {
     operations: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// 今のサインイン。調べられなければ `None`。
     logon_session: Option<u64>,
+    usage: Sampler,
 }
 
 #[derive(Default)]
@@ -275,9 +285,26 @@ impl Manager {
             inner: Mutex::new(inner),
             operations: Mutex::default(),
             logon_session,
+            usage: Sampler::default(),
         };
         drop(manager.refreshed());
         Ok(manager)
+    }
+
+    /// 使用量まで含めた状態。初めて測るときは、少し時間がかかる。
+    pub async fn measured_status(&self, id: &str) -> Result<AppStatus, AppError> {
+        let pid = self.refreshed().handles.get(id).map(|process| process.pid);
+        let usages = match pid {
+            Some(pid) => self.usage.measure(&[pid]).await,
+            None => HashMap::new(),
+        };
+        // 測っている間に変わることがあるので、状態は後から読む。
+        let mut status = self.status(id)?;
+        if let Some(usage) = status.pid.and_then(|pid| usages.get(&pid)) {
+            status.cpu_percent = usage.cpu_percent;
+            status.memory_bytes = usage.memory_bytes;
+        }
+        Ok(status)
     }
 
     pub fn status(&self, id: &str) -> Result<AppStatus, AppError> {
@@ -641,12 +668,20 @@ impl Manager {
         }
     }
 
-    /// 実行中のJavaプロセスに、管理対象かどうかを付けて返す。
+    /// 実行中のJavaプロセスに、使用量と、管理対象かどうかを付けて返す。
     pub async fn list(&self) -> io::Result<ProcessList> {
         // 調べている間も、他の接続に応答できるようにする。
         let mut list = tokio::task::spawn_blocking(java::list)
             .await
             .map_err(io::Error::other)??;
+        let pids: Vec<u32> = list.processes.iter().map(|process| process.pid).collect();
+        let usages = self.usage.measure(&pids).await;
+        for process in &mut list.processes {
+            if let Some(usage) = usages.get(&process.pid) {
+                process.cpu_percent = usage.cpu_percent;
+                process.memory_bytes = usage.memory_bytes;
+            }
+        }
         let inner = self.refreshed();
         for process in &mut list.processes {
             process.app_id = inner.managed_id(process.pid);
@@ -702,6 +737,8 @@ impl Manager {
             status.building_since = inner.building_since(&status.id);
             if status.state == AppState::Running {
                 status.readiness = inner.readiness_of(&status.id);
+                status.cpu_percent = process.and_then(|process| process.cpu_percent);
+                status.memory_bytes = process.and_then(|process| process.memory_bytes);
                 if let Some(pid) = status.pid {
                     status.display_name = inner.label_for(pid);
                 }
@@ -797,6 +834,7 @@ impl Manager {
             apps,
             external,
             unreadable_count: list.unreadable_count,
+            logical_processors: logical_processors(),
             apps_file: file.to_string_lossy().into_owned(),
             config_error,
         })
@@ -932,8 +970,9 @@ impl Manager {
     }
 
     async fn find_live_process(&self, pid: u32) -> Option<JavaProcess> {
-        self.list()
+        tokio::task::spawn_blocking(java::list)
             .await
+            .ok()?
             .ok()?
             .processes
             .into_iter()
@@ -1253,6 +1292,9 @@ impl Manager {
             readiness: None,
             pid: None,
             started_at: None,
+            uptime_seconds: None,
+            cpu_percent: None,
+            memory_bytes: None,
             exit_code: None,
             exited_at: None,
             stop_reason: None,
@@ -1288,13 +1330,15 @@ impl Manager {
                     .as_ref()
                     .map(|recorded| git::refresh_recorded(recorded, wd_path))
                     .or_else(|| wd_path.and_then(git::detect));
+                let started_at = crate::process::to_datetime(created);
                 let orphaned_worktree = live_git.as_ref().is_some_and(|info| info.missing)
                     || wd_path.is_some_and(|path| !path.exists());
                 AppStatus {
                     name,
                     state: AppState::Running,
                     pid: Some(pid),
-                    started_at: crate::process::to_datetime(created),
+                    started_at,
+                    uptime_seconds: java::uptime(started_at),
                     working_directory,
                     git: live_git,
                     auto_restart,

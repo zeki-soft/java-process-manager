@@ -96,10 +96,19 @@ npm run build:installer
 
 - **登録したアプリ**: 停止中のものも含めて表示し、起動・停止・再起動ができます。上のボタンで、状態ごとに絞り込めます。[グループ](#グループと一括操作)を設定すると、まとめて表示・操作できます。登録のしかたは「[Javaアプリの登録と操作](#javaアプリの登録と操作)」を見てください。
 - **そのほかのJava**: このツールで起動していないJavaです。確認のうえ、強制終了だけができます。
+- 「CPU / メモリ」と、起動時刻の下の稼働時間で、重いJavaを探せます。見方は「[CPU・メモリ使用量](#cpuメモリ使用量)」を見てください。
 - 一覧は2秒ごとに更新します。「最新ではありません」と出ている間は操作できません。「再接続」を押すと、常駐プロセスを起動してつなぎ直します。
 - [ビルド](#ビルドしてから起動する)を設定したアプリには、「ビルドして起動」「ビルドして再起動」が出ます。
 - 停止を頼んで10秒たっても終わらないときは、「強制終了」ボタンが出ます。
 - 登録の内容に誤りがあると「設定エラー」と理由を表示します。設定ファイルを直すと、自動で消えます。
+
+### CPU・メモリ使用量
+
+- CPU使用率は、PC全体を100%とした値です。8スレッドのPCで1スレッドを使い切ると、約12%になります。計算のしかたが違うため、タスクマネージャーの値と少しずれることがあります。
+- 1スレッド分以上のCPUを使う状態が10秒続くと、「高負荷」と表示します。起動直後などの一時的な負荷では表示しません。
+- メモリは、使っている物理メモリ（ワーキングセット）です。ヒープの空き具合は分からないため、この値だけではメモリリークかどうかを判断できません。
+- どちらもJava本体だけの値で、子プロセスの分は含みません。権限不足などで読めない値は「不明」と表示します。
+- ウィンドウの幅が狭いときは、PIDの列を省きます。
 
 ## コンソールログ
 
@@ -126,7 +135,7 @@ npm run build:installer
 
 ```powershell
 ./target/release/java-manager.exe ping          # 接続を確認する（動いていなければ起動する）
-./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":13,"version":"0.1.0"}
+./target/release/java-manager.exe ping --json   # {"pid":1234,"protocol":14,"version":"0.1.0"}
 ./target/release/java-manager.exe list          # 実行中のJavaプロセスを一覧にする
 ./target/release/java-manager.exe list --json
 ./target/release/java-manager.exe list --all --json # 停止中を含む登録済みアプリと外部起動のJava
@@ -167,6 +176,9 @@ npm run build:installer
       "executable": "C:\\jdk-25\\bin\\java.exe",
       "command": "C:\\jdk-25\\bin\\java.exe -Ddb.password=*** -jar app.jar",
       "startedAt": "2026-12-28T11:39:14Z",
+      "uptimeSeconds": 7500,
+      "cpuPercent": 12.5,
+      "memoryBytes": 780140544,
       "javaVersion": "25.0.4.0",
       "workingDirectory": "C:\\work\\app",
       "ports": [8080],
@@ -179,12 +191,14 @@ npm run build:installer
 ```
 
 - 取得できない値は`null`（表では「不明」）です。管理者として動いているJavaなどで起こります。
+- `cpuPercent`は[PC全体を100%としたCPU使用率](#cpuメモリ使用量)、`memoryBytes`は使っている物理メモリ、`uptimeSeconds`は起動からの秒数です。`list --all`と`status`にも入ります。停止中のアプリでは`null`です。起動・停止・再起動の結果ではCPUとメモリを測らないため、この2つは`null`になります。
+- CPU使用率は、前回の問い合わせとの差（10秒以内）で計算します。前回がなければ、測るために約0.5秒長くかかります。
 - `ports`は、待ち受け中のTCPポートです。
 - `managed`は、このツールから起動したものかどうかです。`true`のときは、`appId`にアプリIDが入ります。
 - `unreadableCount`は、権限不足などでJavaかどうか確認できなかったプロセスの数です。Windows自身のプロセスも含むので、0でなくても異常ではありません。
 - `command`では、`password`、`secret`、`token`、`api-key`などの名前が付いた値を`***`に伏せます。**名前から秘密情報と分からない値は、そのまま表示されます。**
 
-`list --all --json`では、管理画面と同じ一覧を取得できます。`apps`には登録済みアプリの`id`、`state`、`pid`などが入り、`external`には外部起動のJavaが入ります。アプリの指定には、`apps[].id`か、実行中の一覧の`processes[].appId`を使います。
+`list --all --json`では、管理画面と同じ一覧を取得できます。`apps`には登録済みアプリの`id`、`state`、`pid`などが入り、`external`には外部起動のJavaが入ります。`logicalProcessors`はPCのスレッド数で、`100 / logicalProcessors`が1スレッド分のCPU使用率です。アプリの指定には、`apps[].id`か、実行中の一覧の`processes[].appId`を使います。
 
 ### `logs`の結果
 
@@ -223,7 +237,7 @@ npm run build:installer
 | ツール名 | 主な引数 | 内容 |
 |---|---|---|
 | `list_java_processes` | `includeStopped`（既定 `true`） | 登録済みアプリと外部 Java の一覧（`false` で実行中のみ） |
-| `get_java_process_status` | `appId` | 指定アプリの状態・PID・作業フォルダ・Git 情報・ログパス |
+| `get_java_process_status` | `appId` | 指定アプリの状態・PID・CPU・メモリ使用量・稼働時間・作業フォルダ・Git 情報・ログパス |
 | `start_java_application` | `appId`, `allowPortConflict`, `waitUntilReady`, `build` | 指定アプリの起動（ポート重複時は `port_conflict`）。`waitUntilReady: true` で[起動完了](#起動完了の確認)まで待つ。`build: true` で[ビルドしてから起動](#ビルドしてから起動する)する |
 | `stop_java_application` | `appId`, `confirm`（必須 `true`）, `force` | 指定アプリの停止（通常は正常終了、`force: true` で強制終了） |
 | `restart_java_application` | `appId`, `allowPortConflict`, `waitUntilReady`, `build` | 指定アプリの再起動 |
