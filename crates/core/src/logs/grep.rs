@@ -131,7 +131,9 @@ pub(crate) fn grep(paths: &Paths, id: &str, query: &LogQuery) -> io::Result<LogM
         let (hits, _) = source.read(|files| {
             let mut selector = Selector::new(&query.filter());
             let mut hits = Hits::new(query);
-            each_line(files, |line| selector.push(line, &mut hits))?;
+            each_line(files, |line, starts| {
+                selector.push_part(line, starts, &mut hits);
+            })?;
             selector.finish(&mut hits);
             Ok(hits)
         })?;
@@ -212,7 +214,10 @@ struct Hits<'a> {
     /// レベルが書かれた行だけを一致とする。続くスタックトレースは、前後の行として付ける。
     level_only: bool,
     line: usize,
-    /// まだどの範囲にも入っていない、直前の行。
+    /// 今の行が一致したか。
+    matched: bool,
+    /// まだどの範囲にも入っていない、直前の行。今の行の続きが一致したときのために、
+    /// 1行多く持つ。
     recent: VecDeque<String>,
     /// 最後の一致の後に、あと何行付けるか。
     after: usize,
@@ -227,6 +232,7 @@ impl<'a> Hits<'a> {
             level_only: query.query.trim().is_empty(),
             query,
             line: 0,
+            matched: false,
             recent: VecDeque::new(),
             after: 0,
             kept: 0,
@@ -235,10 +241,30 @@ impl<'a> Hits<'a> {
         }
     }
 
+    fn trim_recent(&mut self) {
+        while self.recent.len() > self.query.context_lines.into() {
+            self.recent.pop_front();
+        }
+    }
+
+    /// 長い行の始まりを前後の行として扱った後で、続きが一致したときに取り除く。
+    fn forget_current(&mut self) {
+        if self.recent.pop_back().is_some() {
+            return;
+        }
+        if let Some(block) = self.found.blocks.back_mut()
+            && block.end_line() == self.line
+            && let Some(line) = block.lines.pop_back()
+        {
+            self.bytes -= cost(&line);
+        }
+    }
+
     fn hit(&mut self, line: String) {
         self.found.matched_lines += 1;
         self.kept += 1;
         self.after = self.query.context_lines.into();
+        self.trim_recent();
         let start = self.line - self.recent.len();
         let mut lines = std::mem::take(&mut self.recent);
         lines.push_back(line);
@@ -280,17 +306,30 @@ impl<'a> Hits<'a> {
 }
 
 impl Output for Hits<'_> {
-    fn add(&mut self, line: Line, has_level: bool) {
+    fn add(&mut self, line: Line, has_level: bool, starts: bool) {
         if self.level_only && !has_level {
-            return self.skip(&line.text);
+            return self.skip(&line.text, starts);
         }
-        self.line += 1;
+        if starts {
+            self.line += 1;
+            self.matched = false;
+        } else if self.matched {
+            return;
+        } else {
+            self.forget_current();
+        }
+        self.matched = true;
         let at = line.matches.first().map_or(0, |found| found[0]);
         self.hit(clip(&strip_ansi(&line.text), at));
     }
 
-    fn skip(&mut self, text: &str) {
+    fn skip(&mut self, text: &str, starts: bool) {
+        // 長い行の続きは、前後の行としては始まりだけを示す。
+        if !starts {
+            return;
+        }
         self.line += 1;
+        self.matched = false;
         let context = usize::from(self.query.context_lines);
         if context == 0 {
             return;
@@ -315,9 +354,7 @@ impl Output for Hits<'_> {
             }
             return;
         }
-        if self.recent.len() == context {
-            self.recent.pop_front();
-        }
+        self.trim_recent();
         self.recent.push_back(line);
     }
 }
@@ -490,6 +527,22 @@ ERROR second
         assert!(line.starts_with('…') && line.ends_with('…'));
         assert!(line.contains("😀needleあ"));
         assert_eq!(line.chars().count(), MAX_LINE_CHARS + 2);
+    }
+
+    #[test]
+    fn numbers_lines_correctly_after_a_very_long_line() {
+        let long = "x".repeat(3 * 1024 * 1024);
+        let text = format!("first\n{long}needle\nneedle\n");
+        let query =
+            |context: u16| serde_json::json!({ "query": "needle", "contextLines": context });
+        assert_eq!(shape(&stdout(&text, query(0))), [(2, vec![2, 3], 2)]);
+        assert_eq!(shape(&stdout(&text, query(1))), [(1, vec![2, 3], 3)]);
+        // 前の一致に続く行としてすでに付けた行が、後から一致する。
+        let text = format!("needle\n{long}needle{long}needle\nend\n");
+        assert_eq!(shape(&stdout(&text, query(1))), [(1, vec![1, 2], 3)]);
+        let found = stdout(&text, query(1));
+        assert_eq!(found.matched_lines, 2);
+        assert!(found.blocks[0].lines[1].contains("needle"));
     }
 
     #[test]

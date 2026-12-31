@@ -193,7 +193,7 @@ pub struct AppOverview {
     pub port_warnings: Vec<String>,
     /// この登録では起動できない理由。
     pub config_error: Option<String>,
-    /// ビルドしてから起動できるか。`config_error` もあれば、jarがまだないことを示す。
+    /// ビルドしてから起動できるか。`config_error` もあれば、jarやクラスがまだないことを示す。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_build: bool,
     /// 管理画面からブラウザで開くURL。
@@ -714,8 +714,12 @@ impl Manager {
 
     /// 実行中のJavaプロセスに、使用量と、管理対象かどうかを付けて返す。
     pub async fn list(&self) -> io::Result<ProcessList> {
+        Ok(self.scan().await?.0)
+    }
+
+    async fn scan(&self) -> io::Result<(ProcessList, java::ListeningPorts)> {
         // 調べている間も、他の接続に応答できるようにする。
-        let mut list = tokio::task::spawn_blocking(java::list)
+        let (mut list, ports) = tokio::task::spawn_blocking(java::list)
             .await
             .map_err(io::Error::other)??;
         let pids: Vec<u32> = list.processes.iter().map(|process| process.pid).collect();
@@ -732,11 +736,21 @@ impl Manager {
             process.managed = process.app_id.is_some();
             process.display_name = inner.label_for(process.pid);
         }
-        Ok(list)
+        Ok((list, ports))
     }
 
     pub async fn overview(&self) -> io::Result<Overview> {
-        let list = self.list().await?;
+        let (list, ports) = self.scan().await?;
+        Ok(self.overview_of(list, &ports.unwrap_or_default()))
+    }
+
+    /// 登録したアプリの状態だけを返す。ほかのプロセスを調べないので、画面を閉じている間も
+    /// 続けて呼べる。
+    pub fn app_states(&self) -> Overview {
+        self.overview_of(ProcessList::default(), &HashMap::new())
+    }
+
+    fn overview_of(&self, list: ProcessList, listeners: &HashMap<u32, Vec<u16>>) -> Overview {
         let (managed, external): (Vec<_>, Vec<_>) = list
             .processes
             .into_iter()
@@ -747,11 +761,6 @@ impl Manager {
             Err(e) => (Vec::new(), Some(e.message)),
         };
 
-        let listeners = tokio::task::spawn_blocking(java::listening_ports)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default();
         let inner = self.refreshed();
         let running_owners: BTreeMap<u32, (String, Option<GitInfo>)> = inner
             .handles
@@ -818,7 +827,7 @@ impl Manager {
                 &configured_ports,
                 status.pid,
                 &summary_ports,
-                &listeners,
+                listeners,
                 &running_owners,
             );
             AppOverview {
@@ -876,14 +885,14 @@ impl Manager {
                 ));
             }
         }
-        Ok(Overview {
+        Overview {
             apps,
             external,
             unreadable_count: list.unreadable_count,
             logical_processors: logical_processors(),
             apps_file: file.to_string_lossy().into_owned(),
             config_error,
-        })
+        }
     }
 
     /// 管理対象ではないJavaを強制終了する。PIDの再利用で別のプロセスを止めないよう、
@@ -1020,6 +1029,7 @@ impl Manager {
             .await
             .ok()?
             .ok()?
+            .0
             .processes
             .into_iter()
             .find(|process| process.pid == pid)

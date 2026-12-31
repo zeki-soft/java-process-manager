@@ -71,7 +71,7 @@ export type AppOverview = {
   configuredPorts?: number[];
   portWarnings?: string[];
   configError: string | null;
-  /** ビルドしてから起動できるか。`configError` もあれば、jarがまだないことを示す。 */
+  /** ビルドしてから起動できるか。`configError` もあれば、jarやクラスがまだないことを示す。 */
   canBuild?: boolean;
   openUrls?: OpenUrl[];
 };
@@ -242,7 +242,8 @@ export type LogPage = LogLines & {
 
 /** 常駐プロセスに接続する。動いていなければ起動する。ほかの呼び出しは起動しない。 */
 export const connectBackend = () => invoke<DaemonInfo>("connect_backend");
-export const fetchOverview = () => invoke<Overview>("overview");
+/** 画面を閉じているか最小化している間は `null`。 */
+export const fetchOverview = () => invoke<Overview | null>("overview");
 export type LaunchOptions = { allowPortConflict?: boolean; build?: boolean };
 export const startApp = (id: string, options: LaunchOptions = {}) => invoke("start_app", { id, ...options });
 export const stopApp = (id: string, force: boolean) => invoke("stop_app", { id, force });

@@ -1,6 +1,11 @@
 //! 起動したアプリの準備ができたかの確認。準備ができたら、それ以上は確認しない。
 
-use std::{io, sync::Arc, time::Duration};
+use std::{
+    io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    sync::Arc,
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -10,7 +15,11 @@ use tokio::{
     time::{Instant, sleep_until, timeout_at},
 };
 
-use crate::{java, local_url::LocalUrl, process::ProcessHandle};
+use crate::{
+    java::{self, Listener},
+    local_url::LocalUrl,
+    process::ProcessHandle,
+};
 
 const INTERVAL: Duration = Duration::from_secs(1);
 /// 1回の確認にかける時間の上限。
@@ -113,11 +122,11 @@ impl HealthCheck {
                 let Ok(target) = Target::parse(url) else {
                     return false;
                 };
-                listens(process, target.0.port).await
-                    && target
-                        .status()
-                        .await
-                        .is_ok_and(|status| status == *expected_status)
+                let addresses = owned_addresses(process, &target).await;
+                target
+                    .status(&addresses)
+                    .await
+                    .is_ok_and(|status| status == *expected_status)
             }
         }
     }
@@ -152,20 +161,59 @@ pub(super) fn watch(check: HealthCheck, process: Arc<ProcessHandle>) -> watch::R
     receiver
 }
 
-/// アプリ自身かその子孫が、ポートで待ち受けているか。別のプロセスの応答を準備完了と
-/// 取り違えないために確かめる。
+/// アプリ自身かその子孫が、ポートで待ち受けているか。
 async fn listens(process: &Arc<ProcessHandle>, port: u16) -> bool {
+    let (listeners, own) = listeners_on(process, port).await;
+    listeners.iter().any(|listener| own.contains(&listener.pid))
+}
+
+/// 確認先のアドレスのうち、アプリ自身かその子孫が接続を受けるもの。同じポートで
+/// 待ち受ける別のプロセスの応答を、準備完了と取り違えないために確かめる。
+async fn owned_addresses(process: &Arc<ProcessHandle>, target: &Target<'_>) -> Vec<IpAddr> {
+    let (listeners, own) = listeners_on(process, target.0.port).await;
+    target
+        .addresses()
+        .filter(|address| {
+            let mut pids = receivers(&listeners, *address).peekable();
+            pids.peek().is_some() && pids.all(|pid| own.contains(&pid))
+        })
+        .collect()
+}
+
+/// ポートで待ち受けているものと、アプリ自身と子孫のPID。調べられなければ空にする。
+async fn listeners_on(process: &Arc<ProcessHandle>, port: u16) -> (Vec<Listener>, Vec<u32>) {
     let process = process.clone();
-    let result = tokio::task::spawn_blocking(move || -> io::Result<bool> {
-        let listeners = java::listening_ports()?;
-        let listening = |pid: &u32| {
-            listeners
-                .get(pid)
-                .is_some_and(|ports| ports.contains(&port))
-        };
-        Ok(listening(&process.pid) || process.tree_pids()?.iter().any(listening))
+    let result = tokio::task::spawn_blocking(move || -> io::Result<_> {
+        let mut listeners = java::listeners()?;
+        listeners.retain(|listener| listener.port == port);
+        let mut own = vec![process.pid];
+        // 起動の途中は誰も待ち受けていないので、子孫までは調べない。
+        if listeners.iter().any(|listener| listener.pid != process.pid) {
+            own.extend(process.tree_pids()?);
+        }
+        Ok((listeners, own))
     });
-    matches!(result.await, Ok(Ok(true)))
+    result.await.ok().and_then(Result::ok).unwrap_or_default()
+}
+
+/// `address` への接続を受けるプロセス。Windowsは、アドレスを指定した待ち受けを、
+/// すべてのアドレスでの待ち受けより優先する。
+fn receivers(listeners: &[Listener], address: IpAddr) -> impl Iterator<Item = u32> {
+    let any_v4 = IpAddr::from(Ipv4Addr::UNSPECIFIED);
+    // IPv6の待ち受けが、IPv4の接続も受けることがある。
+    let any_v6 = IpAddr::from(Ipv6Addr::UNSPECIFIED);
+    let order = if address.is_ipv4() {
+        [address, any_v4, any_v6]
+    } else {
+        [address, any_v6, any_v6]
+    };
+    let used = order
+        .into_iter()
+        .find(|at| listeners.iter().any(|listener| listener.address == *at));
+    listeners
+        .iter()
+        .filter(move |listener| Some(listener.address) == used)
+        .map(|listener| listener.pid)
 }
 
 /// 確認先のURL。
@@ -185,9 +233,13 @@ impl<'a> Target<'a> {
             })
     }
 
-    /// GETを送り、応答のステータスを返す。リダイレクトは追わない。
-    async fn status(&self) -> io::Result<u16> {
-        let mut stream = self.connect().await?;
+    fn addresses(&self) -> impl Iterator<Item = IpAddr> {
+        self.0.addresses.iter().filter_map(|text| text.parse().ok())
+    }
+
+    /// `addresses` を順に試してGETを送り、応答のステータスを返す。リダイレクトは追わない。
+    async fn status(&self, addresses: &[IpAddr]) -> io::Result<u16> {
+        let mut stream = self.connect(addresses).await?;
         let request = format!(
             "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: java-manager\r\nAccept: */*\r\nConnection: close\r\n\r\n",
             self.0.path, self.0.authority
@@ -202,9 +254,9 @@ impl<'a> Target<'a> {
         parse_status(&reply).ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
 
-    async fn connect(&self) -> io::Result<TcpStream> {
+    async fn connect(&self, addresses: &[IpAddr]) -> io::Result<TcpStream> {
         let mut result = Err(io::ErrorKind::AddrNotAvailable.into());
-        for address in self.0.addresses {
+        for address in addresses {
             result = TcpStream::connect((*address, self.0.port)).await;
             if result.is_ok() {
                 break;
@@ -389,6 +441,44 @@ mod tests {
         let mut receiver = watch(http(port, 1), this_process());
         let elapsed = expect(&mut receiver, Readiness::TimedOut).await;
         assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    }
+
+    #[test]
+    fn finds_who_receives_a_connection_to_each_address() {
+        let listeners = |rows: &[(u32, &str)]| -> Vec<Listener> {
+            let rows = rows.iter().map(|(pid, address)| Listener {
+                pid: *pid,
+                address: address.parse().unwrap(),
+                port: 80,
+            });
+            rows.collect()
+        };
+        let receivers = |rows: &[(u32, &str)], address: &str| -> Vec<u32> {
+            super::receivers(&listeners(rows), address.parse().unwrap()).collect()
+        };
+        let mixed = [(1, "0.0.0.0"), (1, "::"), (2, "127.0.0.1")];
+        assert_eq!(receivers(&mixed, "127.0.0.1"), [2]);
+        assert_eq!(receivers(&mixed, "::1"), [1]);
+        assert_eq!(receivers(&[(1, "::")], "127.0.0.1"), [1]);
+        assert_eq!(receivers(&[(1, "0.0.0.0"), (2, "::")], "127.0.0.1"), [1]);
+        assert!(receivers(&[(1, "192.168.0.2")], "127.0.0.1").is_empty());
+        assert!(receivers(&[(1, "0.0.0.0")], "::1").is_empty());
+    }
+
+    #[tokio::test]
+    async fn reads_the_addresses_of_real_listeners() {
+        let v4 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let v6 = TcpListener::bind("[::1]:0").await.unwrap();
+        let any = TcpListener::bind("0.0.0.0:0").await.unwrap();
+        let found = java::listeners().unwrap();
+        for listener in [v4, v6, any] {
+            let at = listener.local_addr().unwrap();
+            assert!(found.contains(&Listener {
+                pid: std::process::id(),
+                address: at.ip(),
+                port: at.port(),
+            }));
+        }
     }
 
     struct Sleeper(Child);

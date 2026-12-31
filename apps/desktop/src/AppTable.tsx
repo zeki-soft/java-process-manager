@@ -24,6 +24,10 @@ const UNGROUPED = "none";
 /** グループの名前が、上の2つと同じでも区別できるようにする。 */
 const groupKey = (group: string | undefined) => (group ? `group:${group}` : UNGROUPED);
 
+/** `constructor` のようなIDで、オブジェクトの組み込みの値を取り出さない。 */
+const own = <T,>(record: Record<string, T> | undefined, id: string): T | undefined =>
+  record && Object.hasOwn(record, id) ? record[id] : undefined;
+
 type Props = {
   apps: AppOverview[];
   load: LoadHistory;
@@ -141,9 +145,9 @@ export function AppTable({
         .filter(({ members }) => members.length > 0);
 
   const renderRow = (app: AppOverview) => {
-    const localFailure = failures[app.id];
-    const trayError = trayErrors?.[app.id];
-    const failure = pending[app.id]
+    const localFailure = own(failures, app.id);
+    const trayError = own(trayErrors, app.id);
+    const failure = own(pending, app.id)
       ? undefined
       : trayError
         ? { error: trayError, action: app.state === "running" ? "restart" as const : "start" as const }
@@ -154,7 +158,7 @@ export function AppTable({
         app={app}
         highLoad={isHighLoad(load, app)}
         selected={selectedId === app.id}
-        pending={pending[app.id]}
+        pending={own(pending, app.id)}
         failure={failure}
         disabled={disabled}
         refresh={refresh}
@@ -318,7 +322,7 @@ function AppRow({ app, highLoad, selected, pending, failure, disabled, refresh, 
     );
   }
   if (unbuilt && !building && !visibleError) {
-    details.push(<p key="config" className="notice">jarがまだありません。ビルドすると起動できます。</p>);
+    details.push(<p key="config" className="notice">jarやクラスがまだありません。ビルドすると起動できます。</p>);
   } else if (app.configError && !unbuilt) {
     details.push(<p key="config">{app.configError}</p>);
   }

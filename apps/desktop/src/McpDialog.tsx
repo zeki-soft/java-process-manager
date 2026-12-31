@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { type AppOverview, mcpServerPath, toBackendError } from "./backend";
-import { type McpClient, mcpSnippet } from "./mcpSetup";
+import { isValidAppId, type McpClient, mcpSnippet } from "./mcpSetup";
 
 const CLIENTS: { id: McpClient; label: string; guide: string }[] = [
   {
@@ -35,7 +35,9 @@ type Props = {
   onClose: () => void;
 };
 
-export function McpDialog({ apps, onClose }: Props) {
+export function McpDialog({ apps: listed, onClose }: Props) {
+  // 空白などが入ったIDは、設定の文では別の引数になってしまう。
+  const apps = listed.filter((app) => isValidAppId(app.id));
   const dialog = useRef<HTMLDialogElement>(null);
   const [path, setPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -93,7 +95,7 @@ export function McpDialog({ apps, onClose }: Props) {
         </div>
         {limited && (
           <div className="mcp-apps" role="group" aria-label="許可するアプリ">
-            {apps.length === 0 && <p>登録したアプリがありません。</p>}
+            {apps.length === 0 && <p>選べるアプリがありません。</p>}
             {apps.map((app) => (
               <label key={app.id}>
                 <input

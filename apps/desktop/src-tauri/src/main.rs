@@ -59,13 +59,18 @@ async fn connect_backend() -> Result<DaemonInfo, CommandError> {
 // 以下は、常駐プロセスが動いていなくても起動しない。`daemon stop` で止めた後に、
 // 画面の定期更新が起動し直してしまわないようにするため。
 
+/// 画面が見えていなければ、PC全体のプロセスを調べずに `None` を返す。WebViewは、
+/// 画面を閉じて通知領域に残っている間も、見えているつもりで定期更新を続ける。
 #[tauri::command]
-async fn overview(app: AppHandle) -> Result<DesktopOverview, CommandError> {
+async fn overview(app: AppHandle) -> Result<Option<DesktopOverview>, CommandError> {
+    if !tray::is_window_shown(&app) {
+        return Ok(None);
+    }
     let overview = tray::refresh(&app).await?;
-    Ok(DesktopOverview {
+    Ok(Some(DesktopOverview {
         overview,
         tray_errors: tray::errors(&app),
-    })
+    }))
 }
 
 fn launch_options(allow_port_conflict: Option<bool>, build: Option<bool>) -> LaunchOptions {
@@ -196,7 +201,7 @@ fn main() {
                 tauri::async_runtime::spawn(async move {
                     if let Ok(client) = Client::for_current_user() {
                         let _ = launch::ensure_running(&client).await;
-                        let _ = tray::refresh(&handle).await;
+                        tray::refresh_states(&handle).await;
                     }
                 });
             } else {

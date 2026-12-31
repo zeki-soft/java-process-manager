@@ -269,7 +269,15 @@ export function SettingsDialog({ app, source, groups, onClose, onSaved }: Props)
         </h2>
         <button type="button" disabled={busy} onClick={onClose}>閉じる</button>
       </header>
-      <form className="settings-form" onSubmit={(event) => void submit(event)}>
+      <form
+        className="settings-form"
+        onSubmit={(event) => void submit(event)}
+        // 閉じた欄の中の誤りはブラウザが示せず、「保存」を押しても何も起きなくなる。
+        onInvalidCapture={(event) => {
+          const section = (event.target as HTMLElement).closest("details");
+          if (section) section.open = true;
+        }}
+      >
         <div className="dialog-body">
           {error && <p ref={errorBox} role="alert" className="warning">{error.message}</p>}
           {error?.code === "settings_changed" && (

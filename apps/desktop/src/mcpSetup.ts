@@ -9,6 +9,9 @@ export type McpOptions = {
 
 const NAME = "java-process-manager";
 
+/** 使えるIDか。`apps.json` を直接編集すると、空白や記号の入ったIDも一覧に出る。 */
+export const isValidAppId = (id: string) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id);
+
 /**
  * MCPクライアントに入れる設定の文。許可するアプリが空なら `null`。
  * `--allow-app` を付けずに出すと、すべてのアプリを許可してしまう。
@@ -18,7 +21,7 @@ export function mcpSnippet(client: McpClient, path: string, { readOnly, apps }: 
   const args = ["mcp", ...(readOnly ? ["--read-only"] : []), ...(apps ?? []).flatMap((id) => ["--allow-app", id])];
   switch (client) {
     case "claude":
-      // アプリIDは半角英数字と - _ . だけなので、引用符は要らない。
+      // 使えるアプリIDは半角英数字と - _ . だけなので、引用符は要らない。
       return `claude mcp add --scope user ${NAME} -- ${quote(path)} ${args.join(" ")}`;
     case "claudeJson":
       return JSON.stringify({ mcpServers: { [NAME]: { type: "stdio", command: path, args } } }, null, 2);

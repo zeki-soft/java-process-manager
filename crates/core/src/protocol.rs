@@ -7,7 +7,7 @@ use crate::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 16;
+pub const PROTOCOL_VERSION: u32 = 17;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -21,6 +21,8 @@ pub enum Method {
     List,
     /// 画面に出す内容をまとめて返す。
     Overview,
+    /// 登録したアプリの状態だけを返す。ほかのプロセスは調べない。
+    AppStates,
     /// 登録したアプリを操作する。
     Start {
         id: String,
