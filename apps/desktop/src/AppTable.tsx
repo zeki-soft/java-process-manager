@@ -78,7 +78,7 @@ export function AppTable({
     } catch (error) {
       const failure = toBackendError(error);
       // 利用者が中止したので、失敗としては示さない。
-      if (failure.code !== "build_cancelled") {
+      if (failure.code !== "build_cancelled" && failure.code !== "start_cancelled") {
         setFailures((all) => ({ ...all, [id]: { error: failure, action, build } }));
       }
     }

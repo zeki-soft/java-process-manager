@@ -89,6 +89,7 @@ public class App {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try {
                 if (mode.equals("stubborn")) Thread.sleep(60_000);
+                if (mode.equals("slow")) Thread.sleep(4000);
                 Files.writeString(dir.resolve("hook.txt"), "ran");
             } catch (Exception e) { }
         }));
@@ -978,6 +979,57 @@ fn restart_replaces_process() {
     assert_ne!(first, second);
     assert!(!is_running(first));
     assert!(is_running(second));
+}
+
+#[test]
+fn forced_stop_also_cancels_the_restart_in_progress() {
+    let sandbox = Sandbox::new("restart-forced");
+    sandbox.register(&[("app", &["slow"])]);
+    let pid = sandbox.json(&["start", "app"])["pid"].as_u64().unwrap();
+    sandbox.wait_ready();
+    let restart = sandbox
+        .command(&["restart", "app", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // 再起動が、正常終了を待っているところへ割り込む。
+    thread::sleep(Duration::from_millis(1500));
+    assert!(is_running(pid));
+    assert_eq!(
+        sandbox.json(&["stop", "app", "--force"])["stopReason"],
+        "forced"
+    );
+    let output = restart.wait_with_output().unwrap();
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["error"]["code"], "start_cancelled", "{reply}");
+    assert_eq!(sandbox.json(&["status", "app"])["state"], "stopped");
+    // 取りやめた後は、また起動できる。
+    sandbox.json(&["start", "app"]);
+}
+
+#[test]
+fn restart_keeps_the_app_running_when_the_new_settings_cannot_launch() {
+    let sandbox = Sandbox::new("restart-invalid");
+    sandbox.register(&[("app", &[])]);
+    let pid = sandbox.json(&["start", "app"])["pid"].as_u64().unwrap();
+    for (key, bad, good) in [
+        ("env", json!({ "A=B": "x" }), json!({})),
+        ("env", json!({ "A": "x\0" }), json!({})),
+        ("args", json!(["x\0"]), json!([])),
+        ("jvmOptions", json!(["-Dx=\0"]), json!([])),
+        ("classpath", json!([".", "x\0"]), json!(["."])),
+        ("mainClass", json!(" "), json!("App")),
+        ("ports", json!([0]), json!([])),
+    ] {
+        sandbox.configure("app", key, bad);
+        let listed = &overview(&sandbox)["apps"][0];
+        assert!(listed["configError"].is_string(), "{key}: {listed}");
+        sandbox.error(&["restart", "app"], "config_invalid");
+        assert!(is_running(pid), "{key}");
+        sandbox.configure("app", key, good);
+    }
+    assert_ne!(sandbox.json(&["restart", "app"])["pid"], pid);
 }
 
 #[test]
