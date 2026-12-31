@@ -10,7 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{AppError, readiness::HealthCheck, secret};
+use super::{AppError, readiness::HealthCheck, restart::AutoRestart, secret};
 use crate::{git::GitConfig, paths::HOME_ENV, pipe::PIPE_ENV};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -41,6 +41,9 @@ pub struct AppConfig {
     /// 起動完了の確かめ方。省略時は確かめない。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health_check: Option<HealthCheck>,
+    /// 異常終了したときの自動再起動。省略時は再起動しない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_restart: Option<AutoRestart>,
 }
 
 impl AppConfig {
@@ -82,6 +85,9 @@ impl AppConfig {
         }
         if let Some(check) = &self.health_check {
             check.validate().map_err(invalid)?;
+        }
+        if let Some(policy) = &self.auto_restart {
+            policy.validate().map_err(invalid)?;
         }
         let directory = &self.working_directory;
         if !directory.is_absolute() || !directory.is_dir() {

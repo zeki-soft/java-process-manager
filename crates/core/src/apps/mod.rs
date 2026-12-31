@@ -4,12 +4,14 @@ mod config;
 mod labels;
 mod output;
 mod readiness;
+mod restart;
 mod secret;
 pub mod settings;
 mod state;
 
 pub use config::is_valid_id;
 pub use readiness::{HealthCheck, Readiness};
+pub use restart::{AutoRestart, AutoRestartStatus};
 
 use std::{
     collections::{BTreeMap, HashMap},

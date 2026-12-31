@@ -74,6 +74,21 @@
             "branch": { "type": ["string", "null"], "minLength": 1 }
           }
         },
+        "autoRestart": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "description": "異常終了したときに自動で起動し直します。省略時は起動し直しません。",
+          "properties": {
+            "maxRetries": { "type": "integer", "minimum": 1, "maximum": 20, "default": 3 },
+            "delaySeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 300,
+              "default": 2,
+              "description": "最初の再起動までの秒数。1回ごとに2倍にし、上限は300秒です。"
+            }
+          }
+        },
         "healthCheck": {
           "description": "起動完了の確かめ方。省略時は確かめません。",
           "oneOf": [
