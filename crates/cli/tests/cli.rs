@@ -78,7 +78,7 @@ fn first_ping_with_captured_output_returns() {
     let sandbox = Sandbox::new();
     let info = sandbox.json(&["ping", "--json"]);
     assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(info["protocol"], 12);
+    assert_eq!(info["protocol"], 13);
     assert!(info["pid"].as_u64().unwrap() > 0);
 }
 
@@ -240,6 +240,8 @@ fn json_usage_errors_are_parseable_and_do_not_start_the_daemon() {
         &["stop", "--json"],
         &["start", "--json"],
         &["start", "app", "--all", "--json"],
+        &["start", "--all", "--build", "--json"],
+        &["restart", "--group", "backend", "--build", "--json"],
         &["restart", "--all", "--group", "backend", "--json"],
         &["stop", "--pid", "1", "--group", "backend", "--json"],
         &["stop", "app", "--yes", "--json"],

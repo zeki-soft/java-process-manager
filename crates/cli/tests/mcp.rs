@@ -373,6 +373,53 @@ fn mcp_waits_until_ready_only_when_asked() {
 }
 
 #[test]
+fn mcp_builds_with_the_configured_command_only() {
+    let sandbox = Sandbox::new("build");
+    let file = sandbox.home.join("apps.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    config["apps"][0]["build"] = json!({ "command": "echo built>built.txt" });
+    fs::write(&file, config.to_string()).unwrap();
+    let built = sandbox.home.join("work/built.txt");
+
+    let mut mcp = sandbox.spawn_mcp(&[], None);
+    let started = mcp.call_tool(1, "start_java_application", json!({ "appId": "app" }));
+    assert_eq!(started["structuredContent"]["data"]["state"], "running");
+    assert!(!built.exists());
+    let listed = mcp.call_tool(2, "list_java_processes", json!({}));
+    assert_eq!(
+        listed["structuredContent"]["data"]["apps"][0]["canBuild"],
+        true
+    );
+    let restarted = mcp.call_tool(
+        3,
+        "restart_java_application",
+        json!({ "appId": "app", "build": true }),
+    );
+    assert_eq!(restarted["structuredContent"]["data"]["state"], "running");
+    assert!(built.exists());
+
+    let missing = mcp.call_tool(
+        4,
+        "start_java_application",
+        json!({ "appId": "other", "build": true }),
+    );
+    assert_eq!(
+        missing["structuredContent"]["error"]["code"],
+        "build_not_configured"
+    );
+    let injected = mcp.call_tool(
+        5,
+        "start_java_application",
+        json!({ "appId": "other", "build": "echo x" }),
+    );
+    assert_eq!(
+        injected["structuredContent"]["error"]["code"],
+        "invalid_arguments"
+    );
+    mcp.close();
+}
+
+#[test]
 fn mcp_enforces_read_only_and_allow_list_access_control() {
     let sandbox = Sandbox::new("policy");
     let mut mcp = sandbox.spawn_mcp(&["--read-only"], Some("app"));

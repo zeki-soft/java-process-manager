@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use java_manager_core::{
-    apps::{AppStatus, Overview, StoppedProcess},
+    apps::{AppStatus, LaunchOptions, Overview, StoppedProcess},
     batch::{BatchResult, Operation, Options, Target},
     client::{Client, ClientError},
     launch,
@@ -66,15 +66,23 @@ async fn overview(app: AppHandle) -> Result<DesktopOverview, CommandError> {
     })
 }
 
+fn launch_options(allow_port_conflict: Option<bool>, build: Option<bool>) -> LaunchOptions {
+    LaunchOptions {
+        allow_port_conflict: allow_port_conflict.unwrap_or(false),
+        build: build.unwrap_or(false),
+    }
+}
+
 #[tauri::command]
 async fn start_app(
     id: String,
     allow_port_conflict: Option<bool>,
+    build: Option<bool>,
     tray: State<'_, tray::Shared>,
 ) -> Result<AppStatus, CommandError> {
     tray.clear_error(&id);
     Ok(Client::for_current_user()?
-        .start(&id, allow_port_conflict.unwrap_or(false))
+        .start(&id, launch_options(allow_port_conflict, build))
         .await?)
 }
 
@@ -92,11 +100,12 @@ async fn stop_app(
 async fn restart_app(
     id: String,
     allow_port_conflict: Option<bool>,
+    build: Option<bool>,
     tray: State<'_, tray::Shared>,
 ) -> Result<AppStatus, CommandError> {
     tray.clear_error(&id);
     Ok(Client::for_current_user()?
-        .restart(&id, allow_port_conflict.unwrap_or(false))
+        .restart(&id, launch_options(allow_port_conflict, build))
         .await?)
 }
 

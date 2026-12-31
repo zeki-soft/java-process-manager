@@ -158,7 +158,7 @@ pub(super) fn save(
         .map(|name| (name.clone(), String::new()))
         .collect();
     config.validate_environment()?;
-    config.prepare_command()?;
+    config.prepare_command(config.build.is_some())?;
     validate_paths_and_args(&config)?;
     let warnings = port_warnings(&document, &config, processes)?;
     if !warnings.is_empty() && !accept_port_warnings {
@@ -264,7 +264,8 @@ fn validate_paths_and_args(config: &AppConfig) -> Result<(), AppError> {
         } else {
             path.exists()
         };
-        if !exists || element.trim().is_empty() {
+        // ビルドで作るクラスのフォルダなどは、まだなくてもよい。
+        if (!exists && config.build.is_none()) || element.trim().is_empty() {
             return Err(invalid(format!(
                 "クラスパスの項目が見つかりません（{}）",
                 path.display()

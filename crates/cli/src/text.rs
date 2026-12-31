@@ -94,15 +94,27 @@ pub fn batch(result: &BatchResult) -> String {
 }
 
 pub fn logs(logs: &LogTail) -> String {
-    let mut lines = vec![format!("{} のログ", logs.app_id)];
+    let is_build = logs.is_build();
+    let title = if is_build {
+        "最新のビルド"
+    } else {
+        "ログ"
+    };
+    let mut lines = vec![format!("{} の{title}", logs.app_id)];
     if let Some(warning) = &logs.warning {
         lines.push(message(warning));
     }
     for (label, stream) in [
         ("標準出力 (stdout)", &logs.stdout),
         ("標準エラー (stderr)", &logs.stderr),
-    ] {
-        lines.push(label.to_owned());
+    ]
+    .into_iter()
+    // ビルドの出力は、標準エラーも1つにまとめてある。
+    .take(if is_build { 1 } else { 2 })
+    {
+        if !is_build {
+            lines.push(label.to_owned());
+        }
         if stream.truncated {
             lines.push("読み取り上限により、ログの末尾だけを表示しています".to_owned());
         }
@@ -213,6 +225,9 @@ fn headline(status: &AppStatus) -> String {
 
 pub fn status(status: &AppStatus) -> String {
     let mut lines = vec![headline(status)];
+    if let Some(since) = status.building_since {
+        lines.push(format!("  ビルド中:   {} から", time(Some(since))));
+    }
     if let Some(restart) = &status.auto_restart {
         if status.state == AppState::Running {
             lines.push(format!(

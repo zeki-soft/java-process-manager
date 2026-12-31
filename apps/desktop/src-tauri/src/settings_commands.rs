@@ -41,6 +41,7 @@ pub enum SettingPath {
     Jar,
     WorkingDirectory,
     WorktreePath,
+    BuildDirectory,
 }
 
 #[tauri::command]
@@ -67,6 +68,9 @@ pub async fn pick_app_path(
                 .blocking_pick_folder(),
             SettingPath::WorktreePath => dialog
                 .set_title("Gitワークツリーのフォルダを選択")
+                .blocking_pick_folder(),
+            SettingPath::BuildDirectory => dialog
+                .set_title("ビルドを実行するフォルダを選択")
                 .blocking_pick_folder(),
         }
     })

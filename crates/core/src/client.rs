@@ -14,7 +14,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     apps::{
-        AppState, AppStatus, Overview, ProcessNameResult, Readiness, StopReason, StoppedProcess,
+        AppState, AppStatus, LaunchOptions, MAX_BUILD_TIMEOUT, Overview, ProcessNameResult,
+        Readiness, StopReason, StoppedProcess,
         settings::{DeleteResult, SaveResult, SaveSettings, SettingsView},
     },
     git::GitInspection,
@@ -111,16 +112,9 @@ impl Client {
         self.request(Method::Overview).await
     }
 
-    pub async fn start(
-        &self,
-        id: &str,
-        allow_port_conflict: bool,
-    ) -> Result<AppStatus, ClientError> {
-        self.request(Method::Start {
-            id: id.to_owned(),
-            allow_port_conflict,
-        })
-        .await
+    pub async fn start(&self, id: &str, options: LaunchOptions) -> Result<AppStatus, ClientError> {
+        let id = id.to_owned();
+        self.request(Method::Start { id, options }).await
     }
 
     pub async fn stop(&self, id: &str, force: bool) -> Result<AppStatus, ClientError> {
@@ -131,13 +125,10 @@ impl Client {
     pub async fn restart(
         &self,
         id: &str,
-        allow_port_conflict: bool,
+        options: LaunchOptions,
     ) -> Result<AppStatus, ClientError> {
-        self.request(Method::Restart {
-            id: id.to_owned(),
-            allow_port_conflict,
-        })
-        .await
+        let id = id.to_owned();
+        self.request(Method::Restart { id, options }).await
     }
 
     pub async fn status(&self, id: &str) -> Result<AppStatus, ClientError> {
@@ -262,6 +253,17 @@ impl Client {
         self.request(Method::Logs {
             id: id.to_owned(),
             lines,
+            build: false,
+        })
+        .await
+    }
+
+    /// 最新のビルドの出力。標準エラーも `stdout` にまとめて入る。
+    pub async fn build_log(&self, id: &str, lines: u16) -> Result<LogTail, ClientError> {
+        self.request(Method::Logs {
+            id: id.to_owned(),
+            lines,
+            build: true,
         })
         .await
     }
@@ -290,6 +292,9 @@ impl Client {
     async fn request<T: DeserializeOwned>(&self, method: Method) -> Result<T, ClientError> {
         let pipe = self.open().await?;
         let limit = match method {
+            Method::Start { options, .. } | Method::Restart { options, .. } if options.build => {
+                OPERATION_TIMEOUT + MAX_BUILD_TIMEOUT
+            }
             Method::Start { .. } | Method::Stop { .. } | Method::Restart { .. } => {
                 OPERATION_TIMEOUT
             }

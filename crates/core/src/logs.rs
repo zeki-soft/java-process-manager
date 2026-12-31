@@ -23,6 +23,8 @@ pub use capture::{COLLECT_ARG, collect};
 pub(crate) use capture::{DEFAULT_DAYS, launch_collector, prune};
 
 const LEGACY: &str = "legacy";
+/// 起動ではなく、最新のビルドの出力。
+const BUILD: &str = "build";
 const PAGE_BYTES: u64 = 64 * 1024;
 const MAX_RUNS: usize = 50;
 pub const MAX_TAIL_LINES: u16 = 1000;
@@ -107,6 +109,23 @@ pub struct LogTail {
     pub stdout: StreamTail,
     pub stderr: StreamTail,
     pub warning: Option<String>,
+}
+
+impl LogTail {
+    fn empty(id: &str) -> Self {
+        Self {
+            app_id: id.to_owned(),
+            run_id: None,
+            started_at: None,
+            stdout: StreamTail::default(),
+            stderr: StreamTail::default(),
+            warning: None,
+        }
+    }
+
+    pub fn is_build(&self) -> bool {
+        self.run_id.as_deref() == Some(BUILD)
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -228,20 +247,19 @@ pub fn runs(paths: &Paths, id: &str) -> io::Result<Vec<Run>> {
             started_at: None,
         });
     }
+    if ordinary(&paths.build_log(id), false).is_ok() {
+        runs.push(Run {
+            id: BUILD.to_owned(),
+            started_at: None,
+        });
+    }
     Ok(runs)
 }
 
 /// 画面で「最新の起動」を選んだときと同じ履歴から、両方の出力を読む。
 pub(crate) fn tail(paths: &Paths, id: &str, limit: u16) -> io::Result<LogTail> {
-    let mut result = LogTail {
-        app_id: id.to_owned(),
-        run_id: None,
-        started_at: None,
-        stdout: StreamTail::default(),
-        stderr: StreamTail::default(),
-        warning: None,
-    };
-    let Some(run) = runs(paths, id)?.into_iter().next() else {
+    let mut result = LogTail::empty(id);
+    let Some(run) = runs(paths, id)?.into_iter().find(|run| run.id != BUILD) else {
         return Ok(result);
     };
     if run.id == LEGACY {
@@ -256,6 +274,20 @@ pub(crate) fn tail(paths: &Paths, id: &str, limit: u16) -> io::Result<LogTail> {
     }
     result.run_id = Some(run.id);
     result.started_at = run.started_at;
+    Ok(result)
+}
+
+/// 最新のビルドの出力を読む。まだビルドしていなければ空。
+pub(crate) fn build_tail(paths: &Paths, id: &str, limit: u16) -> io::Result<LogTail> {
+    if !is_valid_id(id) {
+        return Err(invalid_id());
+    }
+    let mut result = LogTail::empty(id);
+    let file = paths.build_log(id);
+    if file.exists() {
+        result.stdout = read_tail([file], limit)?;
+        result.run_id = Some(BUILD.to_owned());
+    }
     Ok(result)
 }
 
@@ -338,9 +370,10 @@ pub fn page(
     if !is_valid_id(id) {
         return Err(invalid_id());
     }
-    if run == LEGACY {
+    if run == LEGACY || run == BUILD {
         let (stdout, stderr) = paths.logs(id);
         let path = match stream {
+            _ if run == BUILD => paths.build_log(id),
             Stream::Stdout => stdout,
             Stream::Stderr => stderr,
         };

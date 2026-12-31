@@ -580,6 +580,198 @@ fn restart_that_cannot_launch_counts_and_explains_why() {
     assert_eq!(sandbox.runs(), 1);
 }
 
+fn is_building(status: &Value) -> bool {
+    status["buildingSince"].is_string()
+}
+
+#[test]
+fn builds_only_when_asked_and_replaces_the_running_jar() {
+    let sandbox = Sandbox::new("build");
+    sandbox.register(&[("app", &[]), ("other", &[])]);
+    // ビルドするまでjarはない。動いている間は、削除も差し替えもできない。
+    let script = "@echo off\r\n\
+        echo built %GREETING% [%JPM_SECRET%] %JAVA_HOME%\r\n\
+        if exist app.jar del app.jar\r\n\
+        if exist app.jar exit /b 5\r\n\
+        \"%JAVA_HOME%\\bin\\jar\" cfe app.jar App App*.class\r\n";
+    fs::write(sandbox.work().join("build.bat"), script).unwrap();
+    sandbox.configure("app", "jar", json!("app.jar"));
+    sandbox.configure("app", "classpath", json!([]));
+    sandbox.configure("app", "mainClass", Value::Null);
+    let message = sandbox.error(&["start", "app"], "config_invalid");
+    assert!(message.contains("jarが見つかりません"), "{message}");
+    sandbox.error(&["start", "app", "--build"], "build_not_configured");
+
+    sandbox.configure("app", "build", json!({ "command": "./build all" }));
+    let listed = overview(&sandbox);
+    assert_eq!(listed["apps"][0]["canBuild"], true);
+    assert!(listed["apps"][0]["configError"].is_string());
+    assert_eq!(listed["apps"][1].get("canBuild"), None);
+    sandbox.error(&["start", "app"], "config_invalid");
+
+    let first = sandbox.json(&["start", "app", "--build"]);
+    assert_eq!(first["state"], "running");
+    assert_eq!(first.get("buildingSince"), None, "{first}");
+    let log = sandbox.json(&["logs", "app", "--build"]);
+    assert_eq!(log["runId"], "build");
+    let built = log["stdout"]["lines"][0].as_str().unwrap();
+    let jdk = jdk().display().to_string();
+    assert_eq!(built, format!("built hello world [] {jdk}"));
+
+    sandbox.error(&["start", "app", "--build"], "already_running");
+    let second = sandbox.json(&["restart", "app", "--build", "--wait"]);
+    assert_eq!(second["state"], "running");
+    assert_ne!(second["pid"], first["pid"]);
+
+    // 頼まなければビルドしない。最新の起動のログにも、ビルドの出力を混ぜない。
+    fs::write(sandbox.work().join("build.bat"), "exit /b 1").unwrap();
+    assert_eq!(sandbox.json(&["restart", "app"])["state"], "running");
+    assert_ne!(sandbox.json(&["logs", "app"])["runId"], "build");
+}
+
+#[test]
+fn apps_can_be_saved_before_the_first_build_only_with_a_build_command() {
+    let sandbox = Sandbox::new("build-settings");
+    sandbox.register(&[]);
+    sandbox.json(&["ping"]);
+    let client = Client::new(sandbox.pipe.clone());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let save = |id: &str, target: Value, build: Value| {
+        let view = runtime.block_on(client.app_settings(None)).unwrap();
+        let mut draft = json!({
+            "revision": view.revision, "originalId": null, "config": view.config,
+            "protectedEnv": {}, "acceptPortWarnings": false
+        });
+        let config = draft["config"].as_object_mut().unwrap();
+        config.insert("id".to_owned(), json!(id));
+        config.insert("jdk".to_owned(), json!(jdk()));
+        config.insert("workingDirectory".to_owned(), json!(sandbox.work()));
+        config.insert("build".to_owned(), build);
+        config.extend(target.as_object().unwrap().clone());
+        let draft: SaveSettings = serde_json::from_value(draft).unwrap();
+        runtime
+            .block_on(client.save_app_settings(draft))
+            .map(|result| result.saved)
+            .map_err(|error| error.code().to_owned())
+    };
+    let build = json!({ "command": "mvn package" });
+    let jar = json!({ "jar": "target/app.jar" });
+    let classes = json!({ "classpath": ["target/classes"], "mainClass": "App" });
+    for target in [&jar, &classes] {
+        let error = save("none", target.clone(), Value::Null).unwrap_err();
+        assert_eq!(error, "config_invalid");
+    }
+    assert_eq!(save("jar", jar.clone(), build.clone()), Ok(true));
+    assert_eq!(save("classes", classes, build), Ok(true));
+    let error = save("bad", jar, json!({ "command": " " })).unwrap_err();
+    assert_eq!(error, "config_invalid");
+}
+
+#[test]
+fn failed_build_keeps_the_app_stopped_and_explains_why() {
+    let sandbox = Sandbox::new("build-failure");
+    sandbox.register(&[("app", &[]), ("other", &["late"])]);
+    let build =
+        |command: &str, timeout: u16| json!({ "command": command, "timeoutSeconds": timeout });
+    sandbox.configure(
+        "app",
+        "build",
+        build("echo 記号が足りません& exit /b 3", 60),
+    );
+    let first = sandbox.json(&["start", "app"]);
+
+    // アプリを止める前に、設定の誤りを見つける。
+    sandbox.configure("app", "logRetentionDays", json!(0));
+    sandbox.error(&["restart", "app", "--build"], "config_invalid");
+    sandbox.configure("app", "logRetentionDays", Value::Null);
+    assert_eq!(sandbox.json(&["status", "app"])["pid"], first["pid"]);
+
+    let message = sandbox.error(&["restart", "app", "--build"], "build_failed");
+    assert!(message.contains("終了コード 3"), "{message}");
+    assert!(message.contains("記号が足りません"), "{message}");
+    let status = sandbox.json(&["status", "app"]);
+    assert_eq!(status["state"], "stopped");
+    assert_eq!(status.get("buildingSince"), None, "{status}");
+
+    sandbox.configure("app", "build", build("ping -n 60 127.0.0.1", 1));
+    let started = Instant::now();
+    let message = sandbox.error(&["start", "app", "--build"], "build_timeout");
+    assert!(message.contains("1秒"), "{message}");
+    assert!(started.elapsed() < Duration::from_secs(20));
+
+    // 自動再起動を待っているアプリも、ビルドに失敗したら起動しない。
+    sandbox.configure("other", "autoRestart", json!({ "delaySeconds": 5 }));
+    sandbox.configure("other", "build", build("exit 1", 60));
+    sandbox.json(&["start", "other"]);
+    sandbox.wait_restart("other", |restart| restart["nextRetryAt"].is_string());
+    sandbox.error(&["start", "other", "--build"], "build_failed");
+    thread::sleep(Duration::from_secs(6));
+    let other = sandbox.json(&["status", "other"]);
+    assert_eq!(other["state"], "failed");
+    assert_eq!(other.get("autoRestart"), None, "{other}");
+}
+
+#[test]
+fn build_can_be_cancelled_and_never_runs_twice() {
+    let sandbox = Sandbox::new("build-cancel");
+    sandbox.register(&[("app", &[])]);
+    // 終わらないビルドの子プロセスのPIDを残す。
+    let command = r#"powershell -NoProfile -Command "[IO.File]::WriteAllText('pid.txt', $PID); Start-Sleep 60""#;
+    sandbox.configure("app", "build", json!({ "command": command }));
+    let pid_file = sandbox.work().join("pid.txt");
+    let begin = || {
+        let _ = fs::remove_file(&pid_file);
+        let child = sandbox
+            .command(&["start", "app", "--build", "--json"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid: u64 = wait_until(|| fs::read_to_string(&pid_file).ok()?.parse().ok());
+        (child, pid)
+    };
+    let code = |child: Child| {
+        let output = child.wait_with_output().unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        reply["error"]["code"].as_str().unwrap().to_owned()
+    };
+
+    for args in [
+        &["stop", "app"][..],
+        &["stop", "--all"],
+        &["stop", "app", "--force"],
+    ] {
+        let (child, pid) = begin();
+        assert!(is_building(&sandbox.json(&["status", "app"])));
+        assert!(is_building(&overview(&sandbox)["apps"][0]));
+        for args in [
+            &["start", "app"][..],
+            &["start", "app", "--build"],
+            &["restart", "app"],
+        ] {
+            sandbox.error(args, "build_in_progress");
+        }
+        let skipped = sandbox.json(&["start", "--all"]);
+        assert_eq!(outcomes(&skipped), ["app:skipped"]);
+        sandbox.json(args);
+        assert_eq!(code(child), "build_cancelled");
+        wait_until(|| (!is_running(pid)).then_some(()));
+        let status = sandbox.json(&["status", "app"]);
+        assert_eq!(status["state"], "stopped");
+        assert!(!is_building(&status), "{status}");
+    }
+
+    // 常駐プロセスを止めると、ビルドも残さない。
+    let (child, pid) = begin();
+    sandbox.json(&["daemon", "stop"]);
+    assert_eq!(code(child), "not_running");
+    wait_until(|| (!is_running(pid)).then_some(()));
+    assert_eq!(sandbox.json(&["status", "app"])["state"], "stopped");
+}
+
 /// 一括操作の結果を `ID:結果` の並びにする。
 fn outcomes(result: &Value) -> Vec<String> {
     let results = result["results"].as_array().unwrap();
