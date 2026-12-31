@@ -7,6 +7,7 @@ $ErrorActionPreference = "Stop"
 $name = "Java Process Manager"
 $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $uninstall = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$name"
+if (-not (Test-Path $run)) { New-Item $run | Out-Null }
 if ((Test-Path $uninstall) -or (Get-ItemProperty $run).$name) { throw "$name は既に入っているので、確認できません" }
 
 $root = Join-Path ([IO.Path]::GetTempPath()) "jpm-installer-$([guid]::NewGuid().ToString('N'))"
