@@ -227,6 +227,8 @@ struct Inner {
     readiness: HashMap<String, watch::Receiver<Readiness>>,
     /// 進行中のビルド。`BuildSlot` が消すまで残る。
     builds: HashMap<String, build::InProgress>,
+    /// 強制停止を頼まれた回数。進行中の起動や再起動を取りやめるために使う。
+    forced_stops: HashMap<String, u64>,
     /// 実行中のJavaプロセスに付けた任意の名前。
     labels: ProcessLabels,
 }
@@ -518,10 +520,12 @@ impl Manager {
 
     /// 予定していた再起動を行う。アプリの操作の鍵を取ってから呼ぶ。
     async fn retry(&self, id: &str) {
+        let forced_stops = self.forced_stops(id);
         let Some(plan) = self.lock().waiting_restart(id).cloned() else {
             return;
         };
-        let Err(error) = self.launch(id, false, Some(plan.clone())).await else {
+        let launched = self.launch(id, false, Some(plan.clone()), forced_stops);
+        let Err(error) = launched.await else {
             return;
         };
         let policy = config::find(&self.paths.apps_file(), id)
@@ -552,8 +556,11 @@ impl Manager {
 
     pub async fn start(&self, id: &str, options: LaunchOptions) -> Result<AppStatus, AppError> {
         let slot = self.build_slot(id, options.build)?;
+        let forced_stops = self.forced_stops(id);
         let operation = self.operation(id);
         let _guard = operation.lock().await;
+        // 起動に失敗しても、待っていた自動再起動には戻さない。
+        self.refreshed().cancel_restart(id, &self.paths);
         if let Some(slot) = slot {
             self.reject_running(id)?;
             let config = config::find(&self.paths.apps_file(), id)?;
@@ -563,7 +570,8 @@ impl Manager {
             }
             self.build(slot, &config).await?;
         }
-        self.launch(id, options.allow_port_conflict, None).await
+        self.launch(id, options.allow_port_conflict, None, forced_stops)
+            .await
     }
 
     pub async fn stop(&self, id: &str, force: bool) -> Result<AppStatus, AppError> {
@@ -582,8 +590,10 @@ impl Manager {
 
     pub async fn restart(&self, id: &str, options: LaunchOptions) -> Result<AppStatus, AppError> {
         let slot = self.build_slot(id, options.build)?;
+        let forced_stops = self.forced_stops(id);
         let operation = self.operation(id);
         let _guard = operation.lock().await;
+        self.refreshed().cancel_restart(id, &self.paths);
         // 設定の誤りや他プロセスのポート重複で起動できないのに、動いているアプリを止めない。
         let config = config::find(&self.paths.apps_file(), id)?;
         if options.build {
@@ -596,11 +606,19 @@ impl Manager {
             self.check_port_conflicts(&config, own_pid).await?;
         }
         self.ask_to_exit(id).await?;
+        if self.forced_stops(id) != forced_stops {
+            return Err(start_cancelled(id));
+        }
         // 動いている間はjarを差し替えられないため、止めてからビルドする。
         if let Some(slot) = slot {
             self.build(slot, &config).await?;
         }
-        self.launch(id, options.allow_port_conflict, None).await
+        self.launch(id, options.allow_port_conflict, None, forced_stops)
+            .await
+    }
+
+    fn forced_stops(&self, id: &str) -> u64 {
+        self.lock().forced_stops.get(id).copied().unwrap_or(0)
     }
 
     /// ビルド中のアプリへの、二重の起動やビルドを断る。`build` なら、これからのビルドを登録する。
@@ -1056,12 +1074,14 @@ impl Manager {
         }
     }
 
-    /// `retry` は、自動再起動で起動するときの予定。
+    /// `retry` は、自動再起動で起動するときの予定。`forced_stops` は、操作を受け付けたときの
+    /// 強制停止の回数で、増えていれば起動を取りやめる。
     async fn launch(
         &self,
         id: &str,
         allow_port_conflict: bool,
         retry: Option<AutoRestartStatus>,
+        forced_stops: u64,
     ) -> Result<AppStatus, AppError> {
         let manual = retry.is_none();
         self.reject_running(id)?;
@@ -1108,11 +1128,14 @@ impl Manager {
                 health_check: config.health_check.clone(),
                 auto_restart: retry.map(AutoRestartStatus::started),
             };
-            self.remember(id, record, config.health_check, &process)
+            self.remember(id, record, config.health_check, &process, forced_stops)
         });
         if let Err(e) = remembered {
             // 記録できないと、常駐プロセスが入れ替わったときに管理を引き継げない。
             let _ = process.terminate_tree();
+            if e.kind() == io::ErrorKind::Interrupted {
+                return Err(start_cancelled(id));
+            }
             return Err(failed(format!("状態を保存できません: {e}")));
         }
 
@@ -1143,8 +1166,10 @@ impl Manager {
         record: Record,
         health_check: Option<HealthCheck>,
         process: &Arc<ProcessHandle>,
+        forced_stops: u64,
     ) -> io::Result<()> {
         let mut inner = self.lock();
+        let forced = inner.forced_stops.get(id).copied().unwrap_or(0) != forced_stops;
         let retry = matches!(
             &record,
             Record::Running {
@@ -1152,7 +1177,7 @@ impl Manager {
                 ..
             }
         );
-        if retry && inner.waiting_restart(id).is_none() {
+        if forced || retry && inner.waiting_restart(id).is_none() {
             // 起動の準備をしている間に、強制停止などで取りやめになった。
             return Err(io::ErrorKind::Interrupted.into());
         }
@@ -1173,7 +1198,7 @@ impl Manager {
     }
 
     async fn ask_to_exit(&self, id: &str) -> Result<AppStatus, AppError> {
-        let Some(process) = self.begin_stop(id, StopReason::Requested) else {
+        let Some((process, previous)) = self.begin_stop(id, StopReason::Requested) else {
             return self.status(id);
         };
         let failed = |e: io::Error| {
@@ -1185,6 +1210,7 @@ impl Manager {
         if let Err(e) = send_ctrl_c(process.pid).await
             && process.exit().map_err(failed)?.is_none()
         {
+            self.undo_stop_request(id, previous);
             return Err(failed(e));
         }
         match process.wait(GRACEFUL_TIMEOUT).await.map_err(failed)? {
@@ -1201,7 +1227,7 @@ impl Manager {
     }
 
     async fn kill(&self, id: &str) -> Result<AppStatus, AppError> {
-        let Some(process) = self.begin_stop(id, StopReason::Forced) else {
+        let Some((process, _)) = self.begin_stop(id, StopReason::Forced) else {
             return self.status(id);
         };
         let failed = |e: io::Error| {
@@ -1217,20 +1243,40 @@ impl Manager {
         }
     }
 
-    /// 停止を頼んだことを記録し、対象のハンドルを返す。動いていなければ、自動再起動の
-    /// 予定を取りやめて `None` を返す。
-    fn begin_stop(&self, id: &str, reason: StopReason) -> Option<Arc<ProcessHandle>> {
+    /// 停止を頼んだことを記録し、対象のハンドルと、それまでの記録を返す。動いていなければ、
+    /// 自動再起動の予定を取りやめて `None` を返す。
+    fn begin_stop(
+        &self,
+        id: &str,
+        reason: StopReason,
+    ) -> Option<(Arc<ProcessHandle>, Option<StopReason>)> {
         let mut inner = self.refreshed();
+        if reason == StopReason::Forced {
+            *inner.forced_stops.entry(id.to_owned()).or_default() += 1;
+        }
         let Some(process) = inner.handles.get(id).cloned() else {
             inner.cancel_restart(id, &self.paths);
             return None;
         };
+        let mut previous = None;
         if let Some(Record::Running { stop_requested, .. }) = inner.records.get_mut(id) {
-            *stop_requested = Some(reason);
+            previous = stop_requested.replace(reason);
         }
         // 保存できなくても停止は続ける。失われるのは、終了した理由の区別だけ。
         let _ = state::save(&self.paths.state_file(), &inner.records);
-        Some(process)
+        Some((process, previous))
+    }
+
+    /// 終了を頼めなかったので、記録を元に戻す。後で落ちたときに、頼んで止めたとみなさない。
+    fn undo_stop_request(&self, id: &str, previous: Option<StopReason>) {
+        let mut inner = self.lock();
+        if let Some(Record::Running { stop_requested, .. }) = inner.records.get_mut(id)
+            // 割り込んだ強制停止の記録は残す。
+            && *stop_requested == Some(StopReason::Requested)
+        {
+            *stop_requested = previous;
+            let _ = state::save(&self.paths.state_file(), &inner.records);
+        }
     }
 
     /// 終了したアプリの記録を更新してから返す。
@@ -1535,6 +1581,13 @@ fn collect_port_warnings(
     warnings
 }
 
+fn start_cancelled(id: &str) -> AppError {
+    AppError::new(
+        "start_cancelled",
+        format!("強制停止を頼まれたため、アプリ「{id}」の起動を取りやめました"),
+    )
+}
+
 /// コンソールの切り替えは呼び出したプロセス全体に影響するため、補助プロセスに任せる。
 async fn send_ctrl_c(pid: u32) -> io::Result<()> {
     let helper = Command::new(env::current_exe()?)
@@ -1612,17 +1665,73 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let manager = manager(&folder);
         let process = this_process();
-        let launched = || manager.remember(ID, running(&process, Duration::ZERO), None, &process);
+        let launched = |forced_stops| {
+            let record = running(&process, Duration::ZERO);
+            manager.remember(ID, record, None, &process, forced_stops)
+        };
 
         manager.lock().records.insert(ID.to_owned(), waiting());
         // 強制停止は操作の鍵を取らないので、起動の準備中にも割り込む。
         assert!(manager.begin_stop(ID, StopReason::Forced).is_none());
-        assert_eq!(launched().unwrap_err().kind(), io::ErrorKind::Interrupted);
+        // 予定がなくなったことと、強制停止の回数の、どちらでも気づく。
+        assert_eq!(launched(1).unwrap_err().kind(), io::ErrorKind::Interrupted);
+        manager.lock().records.insert(ID.to_owned(), waiting());
+        assert_eq!(launched(0).unwrap_err().kind(), io::ErrorKind::Interrupted);
         assert!(manager.lock().handles.is_empty());
 
-        manager.lock().records.insert(ID.to_owned(), waiting());
-        launched().unwrap();
+        launched(1).unwrap();
         assert!(manager.lock().handles.contains_key(ID));
+    }
+
+    #[tokio::test]
+    async fn failed_manual_launch_still_cancels_the_waiting_restart() {
+        let folder = tempfile::tempdir().unwrap();
+        // jarもmainClassもないので、起動できない。
+        let manager = manager(&folder);
+        for restart in [false, true] {
+            manager.lock().records.insert(ID.to_owned(), waiting());
+            let options = LaunchOptions::default();
+            let result = if restart {
+                manager.restart(ID, options).await
+            } else {
+                manager.start(ID, options).await
+            };
+            assert_eq!(result.unwrap_err().code, "config_invalid");
+            assert!(manager.lock().waiting_restart(ID).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn crash_after_an_undelivered_stop_request_is_not_a_requested_stop() {
+        let folder = tempfile::tempdir().unwrap();
+        let manager = manager(&folder);
+        let mut child = Command::new("cmd")
+            .args(["/d", "/c", "ping -n 5 127.0.0.1 >nul & exit 7"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let process = Arc::new(ProcessHandle::open(child.id()).unwrap());
+        let mut record = running(&process, Duration::ZERO);
+        if let Record::Running {
+            created,
+            auto_restart,
+            ..
+        } = &mut record
+        {
+            *created = process.created().unwrap();
+            *auto_restart = None;
+        }
+        manager.remember(ID, record, None, &process, 0).unwrap();
+        // テストの実行ファイルは補助プロセスの引数を知らないので、依頼を送れない。
+        assert_eq!(
+            manager.stop(ID, false).await.unwrap_err().code,
+            "stop_failed"
+        );
+        assert_eq!(child.wait().unwrap().code(), Some(7));
+        let status = manager.status(ID).unwrap();
+        assert_eq!(status.state, AppState::Failed);
+        assert_eq!(status.stop_reason, Some(StopReason::Exited));
+        assert!(status.auto_restart.is_some());
     }
 
     #[test]

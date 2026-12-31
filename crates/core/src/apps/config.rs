@@ -105,9 +105,8 @@ impl AppConfig {
     /// `before_build` なら、ビルドで作られるjarがまだなくてもよい。
     pub(super) fn prepare_command(&self, before_build: bool) -> Result<Command, AppError> {
         let invalid = |message: String| invalid(format!("アプリ「{}」: {message}", self.id));
-        if !self.secret_env.is_empty() {
-            self.validate_environment()?;
-        }
+        self.validate_environment()?;
+        self.validate_arguments().map_err(invalid)?;
         if self
             .log_retention_days
             .is_some_and(|days| !(1..=365).contains(&days))
@@ -197,6 +196,29 @@ impl AppConfig {
         }
         command.args(&self.args);
         Ok(command)
+    }
+
+    fn validate_arguments(&self) -> Result<(), String> {
+        let has_nul = |values: &[String]| values.iter().any(|value| value.contains('\0'));
+        if has_nul(&self.args) || has_nul(&self.jvm_options) || has_nul(&self.classpath) {
+            return Err("引数・JVMオプション・クラスパスにヌル文字は使えません".to_owned());
+        }
+        if self
+            .main_class
+            .as_ref()
+            .is_some_and(|value| value.trim().is_empty() || value.contains('\0'))
+        {
+            return Err("メインクラスを入力してください".to_owned());
+        }
+        let mut used = std::collections::HashSet::new();
+        if self
+            .ports
+            .iter()
+            .any(|&port| port == 0 || !used.insert(port))
+        {
+            return Err("予定TCPポートには、重複のない1〜65535の番号を指定してください".to_owned());
+        }
+        Ok(())
     }
 
     pub(super) fn validate_environment(&self) -> Result<(), AppError> {

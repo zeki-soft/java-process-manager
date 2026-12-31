@@ -1,7 +1,7 @@
 //! 管理画面から設定を読み書きする。既存ファイルの他の登録は保持する。
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     fmt,
     fs::{self, File, OpenOptions},
     io::{self, Write},
@@ -171,7 +171,7 @@ pub(super) fn save(
         .collect();
     config.validate_environment()?;
     config.prepare_command(config.build.is_some())?;
-    validate_paths_and_args(&config)?;
+    validate_classpath(&config)?;
     let warnings = port_warnings(&document, &config, processes)?;
     if !warnings.is_empty() && !accept_port_warnings {
         return Ok(SaveResult {
@@ -251,24 +251,7 @@ fn app_index(document: &AppDocument, id: &str) -> Result<usize, AppError> {
         })
 }
 
-fn validate_paths_and_args(config: &AppConfig) -> Result<(), AppError> {
-    if config
-        .args
-        .iter()
-        .chain(&config.jvm_options)
-        .any(|argument| argument.contains('\0'))
-    {
-        return Err(invalid(
-            "引数やJVMオプションにヌル文字は使えません".to_owned(),
-        ));
-    }
-    if config
-        .main_class
-        .as_ref()
-        .is_some_and(|value| value.trim().is_empty() || value.contains('\0'))
-    {
-        return Err(invalid("メインクラスを入力してください".to_owned()));
-    }
+fn validate_classpath(config: &AppConfig) -> Result<(), AppError> {
     for element in config.classpath.iter().flat_map(|part| part.split(';')) {
         // ビルドで作るクラスのフォルダなどは、まだなくてもよい。
         let missing =
@@ -288,16 +271,6 @@ fn port_warnings(
     config: &AppConfig,
     processes: &RegisteredProcesses,
 ) -> Result<Vec<String>, AppError> {
-    let mut used = HashSet::new();
-    if config
-        .ports
-        .iter()
-        .any(|&port| port == 0 || !used.insert(port))
-    {
-        return Err(invalid(
-            "予定TCPポートには、重複のない1〜65535の番号を指定してください".to_owned(),
-        ));
-    }
     if config.ports.is_empty() {
         return Ok(Vec::new());
     }
