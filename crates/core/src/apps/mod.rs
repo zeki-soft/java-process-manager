@@ -3,11 +3,13 @@
 mod config;
 mod labels;
 mod output;
+mod readiness;
 mod secret;
 pub mod settings;
 mod state;
 
 pub use config::is_valid_id;
+pub use readiness::{HealthCheck, Readiness};
 
 use std::{
     collections::{BTreeMap, HashMap},

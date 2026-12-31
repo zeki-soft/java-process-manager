@@ -73,6 +73,37 @@
             "worktreePath": { "type": ["string", "null"], "minLength": 1 },
             "branch": { "type": ["string", "null"], "minLength": 1 }
           }
+        },
+        "healthCheck": {
+          "description": "起動完了の確かめ方。省略時は確かめません。",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type", "url"],
+              "properties": {
+                "type": { "const": "http" },
+                "url": {
+                  "type": "string",
+                  "pattern": "^[Hh][Tt][Tt][Pp]://([Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?([/?#][!-~]*)?$",
+                  "description": "GETで確認する、このPCのURL（http://のみ）。"
+                },
+                "expectedStatus": { "type": "integer", "minimum": 100, "maximum": 599, "default": 200 },
+                "timeoutSeconds": { "$ref": "#/$defs/healthCheckTimeout" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type", "port"],
+              "properties": {
+                "type": { "const": "tcp" },
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                "timeoutSeconds": { "$ref": "#/$defs/healthCheckTimeout" }
+              }
+            }
+          ]
         }
       },
       "oneOf": [
@@ -93,6 +124,13 @@
           }
         }
       ]
+    },
+    "healthCheckTimeout": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 600,
+      "default": 60,
+      "description": "準備完了を待つ秒数。過ぎてもアプリは止めません。"
     },
     "arguments": {
       "type": "array",

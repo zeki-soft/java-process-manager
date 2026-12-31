@@ -10,7 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{AppError, secret};
+use super::{AppError, readiness::HealthCheck, secret};
 use crate::{git::GitConfig, paths::HOME_ENV, pipe::PIPE_ENV};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -38,6 +38,9 @@ pub struct AppConfig {
     pub(super) ports: Vec<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) git: Option<GitConfig>,
+    /// 起動完了の確かめ方。省略時は確かめない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_check: Option<HealthCheck>,
 }
 
 impl AppConfig {
@@ -76,6 +79,9 @@ impl AppConfig {
             return Err(invalid(
                 "logRetentionDaysは1〜365の整数にしてください".to_owned(),
             ));
+        }
+        if let Some(check) = &self.health_check {
+            check.validate().map_err(invalid)?;
         }
         let directory = &self.working_directory;
         if !directory.is_absolute() || !directory.is_dir() {

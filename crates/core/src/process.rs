@@ -139,6 +139,29 @@ impl ProcessHandle {
         }
     }
 
+    /// 自分と、動いている子孫のPID。間の親が先に終了していた孫は、たどれないため含まない。
+    pub fn tree_pids(&self) -> io::Result<Vec<u32>> {
+        let all = snapshot()?;
+        let mut tree = vec![(self.pid, self.created()?)];
+        let mut index = 0;
+        while let Some(&(parent, parent_created)) = tree.get(index) {
+            index += 1;
+            for &(pid, _) in all.iter().filter(|(_, other)| *other == parent) {
+                if tree.iter().any(|(known, _)| *known == pid) {
+                    continue;
+                }
+                // 親より古いものは、再利用されたPIDを親に持つ無関係のプロセス。
+                let created = ProcessHandle::open(pid).and_then(|child| child.created());
+                if let Ok(created) = created
+                    && created >= parent_created
+                {
+                    tree.push((pid, created));
+                }
+            }
+        }
+        Ok(tree.into_iter().map(|(pid, _)| pid).collect())
+    }
+
     fn times(&self) -> io::Result<(u64, u64)> {
         let mut times = [FILETIME::default(); 4];
         let [created, exited, kernel, user] = &mut times;
@@ -268,6 +291,11 @@ mod tests {
             .into_iter()
             .filter_map(|pid| ProcessHandle::open(pid).ok())
             .collect();
+        let tree = root.tree_pids().unwrap();
+        for process in children.iter().chain([&root]) {
+            assert!(tree.contains(&process.pid));
+        }
+        assert!(!tree.contains(&sibling.pid));
         root.terminate_tree().unwrap();
         for process in children.iter().chain([&root]) {
             assert!(
