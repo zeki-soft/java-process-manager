@@ -9,6 +9,7 @@ Windowsのワークスペースでは、ビルド済みの `target/release/java-
 ```
 
 - 停止中も含めて登録を探すには `list --all --json` の `apps[].id` を使います。実行中のJavaだけを調べるには `list --json` を使います。
+- 重いJavaは、`list --all --json` の `cpuPercent`（PC全体を100%とした値。1スレッド分は `100 / logicalProcessors`）と `memoryBytes` で探せます。1回の値では一時的な負荷と区別できないため、数秒おいて何度か確かめてください。
 - 登録したアプリを操作するときは `start <app-id>`、`stop <app-id>`、`restart <app-id>` を使います。予定ポートの重複を検出すると `port_conflict` で起動を止めます（意図的に続行する場合は `--allow-port-conflict`）。操作後は返された `state`、`workingDirectory`、`git`、`orphanedWorktree` や `status <app-id> --json` で状態を確認できます。
 - 起動完了まで待つには `start <app-id> --wait`（`restart` も同じ）を使います。アプリに `healthCheck` の設定が必要です。`readiness` が `ready` になれば成功で、時間切れは `ready_timeout`（アプリは動き続けます）、準備前の終了は `app_start_failed` です。
 - 複数のアプリは `start --group <名前>`、`stop --group <名前>`、`restart --group <名前>` でまとめて操作できます。グループの名前は `list --all --json` の `apps[].group` で確認します。`--all` は、ほかの作業で使っているアプリも対象にするため、利用者に頼まれたときだけ使ってください。
